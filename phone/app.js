@@ -17,7 +17,7 @@ fSel.value = store.get("rd.fps", "20");
 spSel.value = store.get("rd.speed2", "5");
 const mouseGain = () => Number(spSel.value) * 0.4; // 마우스 5 = 2배
 let tapClick = store.get("rd.tapClick", "0") === "1";
-$("#tapClick").classList.toggle("on", tapClick);
+$("#tapClick").checked = tapClick;
 function qualityMsg() {
   return { t: "quality", max_h: Number(rSel.value), q: Number(jSel.value), fps: Number(fSel.value) };
 }
@@ -25,14 +25,32 @@ rSel.onchange = () => { store.set("rd.res", rSel.value); send(qualityMsg()); };
 jSel.onchange = () => { store.set("rd.jq", jSel.value); send(qualityMsg()); };
 fSel.onchange = () => { store.set("rd.fps", fSel.value); send(qualityMsg()); };
 spSel.onchange = () => store.set("rd.speed2", spSel.value);
-$("#tapClick").onclick = () => { tapClick = !tapClick; store.set("rd.tapClick", tapClick ? "1" : "0"); $("#tapClick").classList.toggle("on", tapClick); };
-function panelToggle(btn, el, key) {
-  const apply = (on) => { el.hidden = !on; btn.classList.toggle("on", on); setTimeout(layout, 30); };
-  apply(store.get(key, "1") === "1");
-  btn.onclick = () => { const on = el.hidden; store.set(key, on ? "1" : "0"); apply(on); };
+$("#tapClick").onchange = () => { tapClick = $("#tapClick").checked; store.set("rd.tapClick", tapClick ? "1" : "0"); };
+
+// 마우스 / 키보드: 하나만 보입니다
+function showTab(name) {
+  $("#mouse").hidden = name !== "mouse";
+  $("#kbd").hidden = name !== "kbd";
+  $("#tabMouse").classList.toggle("on", name === "mouse");
+  $("#tabKbd").classList.toggle("on", name === "kbd");
+  store.set("rd.tab", name);
+  setTimeout(layout, 30);
 }
-panelToggle($("#showMouse"), $("#mouse"), "rd.showMouse");
-panelToggle($("#showKbd"), $("#kbd"), "rd.showKbd");
+$("#tabMouse").onclick = () => showTab("mouse");
+$("#tabKbd").onclick = () => showTab("kbd");
+
+// 화면을 톡 치면 설정·확대 버튼이 3초 동안 보입니다 (유튜브처럼)
+const overlay = $("#overlay");
+let overlayTimer = 0;
+function showOverlay(on) {
+  clearTimeout(overlayTimer);
+  overlay.classList.toggle("show", on);
+  if (on) overlayTimer = setTimeout(() => overlay.classList.remove("show"), 3000);
+}
+const sheet = $("#sheet");
+$("#gear").onclick = () => { sheet.hidden = false; showOverlay(false); };
+$("#sheetClose").onclick = () => { sheet.hidden = true; };
+sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.hidden = true; });
 
 // ---------- 연결 ----------
 let ws = null, gen = 0, stats = {}, rtt = null, frames = 0;
@@ -116,8 +134,10 @@ function zoomLabel() { $("#zlvl").textContent = (Math.round(view.z * 10) / 10) +
 $("#zin").onclick = () => setZoom(ZOOMS.find((z) => z > view.z + 0.01) ?? ZOOMS[ZOOMS.length - 1]);
 $("#zout").onclick = () => setZoom([...ZOOMS].reverse().find((z) => z < view.z - 0.01) ?? 1);
 $("#zlvl").onclick = () => setZoom(1);
-$("#follow").classList.toggle("on", follow);
-$("#follow").onclick = () => { follow = !follow; store.set("rd.follow", follow ? "1" : "0"); $("#follow").classList.toggle("on", follow); followCursor(true); };
+$("#follow").checked = follow;
+$("#follow").onchange = () => { follow = $("#follow").checked; store.set("rd.follow", follow ? "1" : "0"); followCursor(true); };
+// 확대 버튼을 누르는 동안에는 버튼이 사라지지 않게
+for (const id of ["#zin", "#zout", "#zlvl"]) $(id).addEventListener("click", () => showOverlay(true));
 // 커서가 보이는 영역 가장자리(바깥 25%)로 가면 화면을 옮깁니다. center=true면 커서를 가운데로.
 function followCursor(center) {
   if (!follow || !cursor || view.z <= 1.01) return;
@@ -137,7 +157,7 @@ function followCursor(center) {
   let g = null, lastTap = 0;
   const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
   const mid = (a, b) => ({ x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
-  const onUi = (e) => e.target.closest && e.target.closest("#zoombar, #status");
+  const onUi = (e) => e.target.closest && e.target.closest("#overlay button, #status");
   screenEl.addEventListener("touchstart", (e) => {
     if (onUi(e)) return; // 확대 버튼·다시 연결 버튼은 그대로 눌리게
     e.preventDefault();
@@ -146,10 +166,10 @@ function followCursor(center) {
       const now = performance.now();
       if (now - lastTap < 300) { view = { z: 1, x: 0, y: 0 }; layout(); zoomLabel(); }
       lastTap = now;
-      g = { one: true, x: t[0].clientX, y: t[0].clientY, vx: view.x, vy: view.y };
+      g = { one: true, x: t[0].clientX, y: t[0].clientY, vx: view.x, vy: view.y, t0: now, moved: 0, multi: false };
     } else if (t.length === 2) {
       const m = mid(t[0], t[1]);
-      g = { one: false, d0: dist(t[0], t[1]), mx: m.x, my: m.y, z0: view.z, vx: view.x, vy: view.y };
+      g = { one: false, d0: dist(t[0], t[1]), mx: m.x, my: m.y, z0: view.z, vx: view.x, vy: view.y, multi: true };
     }
   }, { passive: false });
   screenEl.addEventListener("touchmove", (e) => {
@@ -158,6 +178,7 @@ function followCursor(center) {
     const t = e.touches;
     if (!g) return;
     if (g.one && t.length === 1) {
+      g.moved = Math.max(g.moved, Math.hypot(t[0].clientX - g.x, t[0].clientY - g.y));
       view.x = g.vx + t[0].clientX - g.x;
       view.y = g.vy + t[0].clientY - g.y;
     } else if (!g.one && t.length === 2) {
@@ -172,7 +193,14 @@ function followCursor(center) {
     }
     layout();
   }, { passive: false });
-  screenEl.addEventListener("touchend", (e) => { if (e.touches.length === 0) { g = null; zoomLabel(); } });
+  screenEl.addEventListener("touchend", (e) => {
+    if (onUi(e)) return;
+    if (e.touches.length === 0) {
+      // 짧게 톡 = 설정·확대 버튼 보이기/숨기기
+      if (g && g.one && !g.multi && g.moved < 10 && performance.now() - g.t0 < 300) showOverlay(!overlay.classList.contains("show"));
+      g = null; zoomLabel();
+    }
+  });
 }
 
 // ---------- 터치패드 ----------
@@ -320,6 +348,7 @@ function pressKey(key) {
     else mods[m] = 0;
     modTapAt[m] = now;
     renderKbd();
+showTab(store.get("rd.tab", "mouse"));
     return;
   }
   const active = Object.keys(mods).filter((m) => mods[m]);
@@ -328,6 +357,7 @@ function pressKey(key) {
   if (active.some((m) => mods[m] === 1)) {
     for (const m of active) if (mods[m] === 1) mods[m] = 0;
     renderKbd();
+showTab(store.get("rd.tab", "mouse"));
   }
 }
 
@@ -351,6 +381,7 @@ function bindKey(el, key) {
   el.addEventListener("mouseleave", stop);
 }
 renderKbd();
+showTab(store.get("rd.tab", "mouse"));
 
 // ---------- 숫자 표시 ----------
 let lastFrames = 0;

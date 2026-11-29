@@ -9,60 +9,27 @@
 </head>
 <body>
 <div id="app">
-  <!-- 위: PC 화면 (보기 전용, 두 손가락으로 확대·이동, 두 번 탭 = 원래 크기) -->
+  <!-- 위: PC 화면. 한 번 톡 = 설정·확대 버튼 보이기 (유튜브처럼), 두 손가락 = 확대·이동 -->
   <div id="screen">
     <canvas id="v"></canvas>
-    <div id="hud"></div>
-    <div id="zoombar">
-      <button id="zout" title="축소">−</button>
-      <button id="zlvl" title="원래 크기로">1x</button>
-      <button id="zin" title="확대">+</button>
-      <button id="follow" class="on" title="확대했을 때 마우스 커서를 따라 화면 이동">커서 따라가기</button>
+    <div id="overlay">
+      <div id="hud"></div>
+      <button id="gear" title="설정">⚙ 설정</button>
+      <div id="zoombar">
+        <button id="zout" title="축소">−</button>
+        <button id="zlvl" title="원래 크기로">1x</button>
+        <button id="zin" title="확대">+</button>
+      </div>
     </div>
     <div id="status" class="show"><div id="statusText">연결하는 중…</div><button id="retry" hidden>다시 연결</button></div>
   </div>
 
-  <!-- 아래: 조작 -->
+  <!-- 아래: 조작 (마우스 또는 키보드 중 하나) -->
   <div id="controls">
-    <div class="toolbar">
-      <button id="showMouse" class="on">마우스</button>
-      <button id="showKbd" class="on">키보드</button>
-      <select id="res" title="화면 크기 (세로 화소)">
-        <option value="1440">1440p</option>
-        <option value="1080">1080p</option>
-        <option value="900">900p</option>
-        <option value="720">720p</option>
-        <option value="540">540p</option>
-        <option value="480">480p</option>
-        <option value="360">360p</option>
-        <option value="240">240p</option>
-        <option value="144">144p</option>
-      </select>
-      <select id="jq" title="JPEG 압축 품질 (높을수록 선명, 데이터 많음)">
-        <option value="90">품질 90%</option>
-        <option value="80">품질 80%</option>
-        <option value="70">품질 70%</option>
-        <option value="60">품질 60%</option>
-        <option value="50">품질 50%</option>
-        <option value="40">품질 40%</option>
-        <option value="30">품질 30%</option>
-      </select>
-      <select id="fps" title="초당 장수">
-        <option value="5">5장/초</option>
-        <option value="10">10장/초</option>
-        <option value="15">15장/초</option>
-        <option value="20">20장/초</option>
-        <option value="30">30장/초</option>
-      </select>
-      <select id="speed" title="마우스 속도">
-        <option value="1">마우스 1</option><option value="2">마우스 2</option><option value="3">마우스 3</option>
-        <option value="4">마우스 4</option><option value="5">마우스 5</option><option value="6">마우스 6</option>
-        <option value="7">마우스 7</option><option value="8">마우스 8</option><option value="9">마우스 9</option>
-        <option value="10">마우스 10</option>
-      </select>
-      <button id="tapClick" title="패드를 톡 치면 클릭">패드 탭 클릭</button>
+    <div class="tabs">
+      <button id="tabMouse" class="on">🖱 마우스</button>
+      <button id="tabKbd">⌨ 키보드</button>
     </div>
-
     <div id="mouse">
       <div id="pad"><span>터치패드<br><small>한 손가락: 이동 · 두 손가락: 스크롤</small></span></div>
       <div class="clicks">
@@ -71,8 +38,39 @@
         <button id="rbtn" class="click">오른쪽 클릭</button>
       </div>
     </div>
+    <div id="kbd" hidden></div>
+  </div>
+</div>
 
-    <div id="kbd"></div>
+<!-- 설정 창 -->
+<div id="sheet" hidden>
+  <div id="sheetBox">
+    <div class="sheetHead"><b>설정</b><button id="sheetClose">닫기</button></div>
+    <label class="opt"><span>화면 크기<small>세로 화소 수. 클수록 작은 글자까지 보이지만 데이터를 많이 씁니다. PC 화면보다 크게는 안 됩니다.</small></span>
+      <select id="res">
+        <option value="1440">1440p</option><option value="1080">1080p</option><option value="900">900p</option>
+        <option value="720">720p</option><option value="540">540p</option><option value="480">480p</option>
+        <option value="360">360p</option><option value="240">240p</option><option value="144">144p</option>
+      </select></label>
+    <label class="opt"><span>선명도 (JPEG 품질)<small>같은 크기의 사진을 얼마나 덜 뭉개서 보낼지. 높으면 글자가 깨끗하고, 낮으면 데이터가 적습니다.</small></span>
+      <select id="jq">
+        <option value="90">90%</option><option value="80">80%</option><option value="70">70%</option>
+        <option value="60">60%</option><option value="50">50%</option><option value="40">40%</option><option value="30">30%</option>
+      </select></label>
+    <label class="opt"><span>초당 장수<small>1초에 보내는 최대 화면 수. 화면이 그대로면 보내지 않습니다.</small></span>
+      <select id="fps">
+        <option value="5">5장</option><option value="10">10장</option><option value="15">15장</option>
+        <option value="20">20장</option><option value="30">30장</option>
+      </select></label>
+    <label class="opt"><span>마우스 속도<small>터치패드에서 손가락을 움직인 만큼 커서가 움직이는 정도.</small></span>
+      <select id="speed">
+        <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
+        <option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option>
+      </select></label>
+    <label class="opt"><span>패드를 톡 치면 클릭<small>켜면 한 손가락 톡 = 왼쪽 클릭, 두 손가락 톡 = 오른쪽 클릭.</small></span>
+      <input type="checkbox" id="tapClick"></label>
+    <label class="opt"><span>확대할 때 커서 따라 이동<small>확대한 채 커서가 보이는 곳 가장자리로 가면, 보이는 곳이 따라 움직입니다.</small></span>
+      <input type="checkbox" id="follow"></label>
   </div>
 </div>
 <script src="/app.js"></script>
