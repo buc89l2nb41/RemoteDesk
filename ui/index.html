@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>RemoteDesk</title>
+<style>
+  :root { --bg:#f8fafc; --card:#fff; --fg:#0f172a; --mut:#64748b; --line:#e2e8f0; --on:#2563eb; --bad:#dc2626; --ok:#16a34a; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0b1120; --card:#111827; --fg:#e5e7eb; --mut:#94a3b8; --line:#1f2937; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 system-ui,"Malgun Gothic",sans-serif; padding:16px; }
+  h1 { font-size:18px; margin:0 0 12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:12px; }
+  .card h2 { font-size:14px; margin:0 0 8px; }
+  .mut { color:var(--mut); }
+  .bad { color:var(--bad); }
+  .ok { color:var(--ok); }
+  button { font:inherit; padding:6px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; }
+  button.primary { background:var(--on); border-color:var(--on); color:#fff; }
+  button.danger { background:var(--bad); border-color:var(--bad); color:#fff; }
+  .dev { display:flex; align-items:center; gap:10px; padding:6px 0; border-top:1px solid var(--line); }
+  .dev:first-child { border-top:0; }
+  .dev label { flex:1; display:flex; gap:8px; align-items:center; cursor:pointer; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--mut); display:inline-block; }
+  .dot.on { background:var(--ok); }
+  #qr svg { display:block; margin:8px auto; background:#fff; padding:8px; border-radius:8px; }
+  code { font-size:13px; word-break:break-all; }
+  .live { border-color:var(--on); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<h1>RemoteDesk</h1>
+
+<div class="card" id="sessionCard">
+  <h2>지금 연결</h2>
+  <div id="session" class="mut">연결된 기기 없음</div>
+</div>
+
+<div class="card">
+  <h2>연결 상태</h2>
+  <div id="ts" class="mut">확인하는 중…</div>
+  <div id="server" style="margin-top:6px"></div>
+</div>
+
+<div class="card">
+  <h2>들어올 수 있는 기기</h2>
+  <div class="mut" style="margin-bottom:6px">내 Tailscale 계정의 기기입니다. 체크한 기기만 이 PC 화면을 보고 조작할 수 있습니다.</div>
+  <div id="devices"></div>
+</div>
+
+<div class="card">
+  <h2>휴대폰 처음 연결 (QR)</h2>
+  <div class="mut">QR은 5분 동안 한 번만 쓸 수 있습니다. 휴대폰 카메라로 찍으면 그 휴대폰이 자동으로 체크됩니다. 휴대폰에도 Tailscale이 켜져 있어야 합니다.</div>
+  <div id="qr"></div>
+  <div class="row"><button id="makeQr" class="primary">QR 만들기</button><button id="cancelQr" hidden>QR 지우기</button></div>
+</div>
+
+<script>
+const { invoke } = window.__TAURI__.core;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let busy = false;
+
+async function refresh() {
+  if (busy) return;
+  let st;
+  try { st = await invoke("get_state"); } catch (e) { $("#ts").innerHTML = `<span class=bad>${esc(e)}</span>`; return; }
+  const ts = st.tailscale;
+  $("#ts").innerHTML = ts.running
+    ? `<span class=ok>Tailscale 켜짐</span> · 이 PC: <b>${esc(ts.name)}</b> (${esc(ts.ip)})`
+    : `<span class=bad>${esc(ts.error || "Tailscale이 꺼져 있습니다")}</span>${ts.installed ? "" : ' · <a href="https://tailscale.com/download" target="_blank">Tailscale 받기</a>'}`;
+  const sv = st.server;
+  $("#server").innerHTML = sv.on
+    ? `<span class=ok>휴대폰 입구 열림</span> <code>${esc(sv.url)}</code> <button id=srvOff>닫기</button>`
+    : `<span class=mut>휴대폰 입구 닫힘</span> ${sv.error ? `<div class=bad>${esc(sv.error)}</div>` : ""} <button id=srvOn class=primary>열기</button>`;
+  if (sv.on && !sv.https) $("#server").innerHTML += `<div class=mut style="margin-top:6px">https가 꺼져 있어 <b>사진(JPEG) 방식</b>으로 보냅니다.
+    더 선명하고 데이터가 적은 H.264를 쓰려면: <a href="https://login.tailscale.com/admin/dns" target="_blank">Tailscale 관리 페이지 → DNS</a>에서
+    <b>HTTPS Certificates</b>를 켠 뒤 <button id=srvRe>입구 다시 열기</button></div>`;
+  $("#srvRe")?.addEventListener("click", () => act("set_server", { on: true }));
+  $("#srvOff")?.addEventListener("click", () => act("set_server", { on: false }));
+  $("#srvOn")?.addEventListener("click", () => act("set_server", { on: true }));
+
+  const devs = st.devices;
+  $("#devices").innerHTML = devs.length ? devs.map((d) => `
+    <div class=dev><label><input type=checkbox data-id="${esc(d.id)}" ${d.allowed ? "checked" : ""}>
+      <span class="dot ${d.online ? "on" : ""}"></span><b>${esc(d.name)}</b> <span class=mut>${esc(d.os)}</span></label>
+      <span class=mut>${d.lastSeen ? "최근 " + new Date(d.lastSeen * 1000).toLocaleString() : ""}</span></div>`).join("")
+    : `<div class=mut>다른 기기가 없습니다. 휴대폰에 Tailscale을 설치하고 이 PC와 같은 계정으로 로그인해 주세요.</div>`;
+  document.querySelectorAll("#devices input").forEach((c) => c.onchange = () => act("set_allowed", { id: c.dataset.id, on: c.checked }));
+
+  const s = st.session;
+  $("#sessionCard").classList.toggle("live", s.active);
+  $("#session").innerHTML = s.active
+    ? `<b>${esc(s.device)}</b> 가 이 PC를 보고 있습니다 · <span class=mut>${esc(s.state)}</span>
+       <div class=mut>${s.stats.fps}fps · ${s.stats.kbps}kbps · 변환 ${s.stats.convert_ms.toFixed(1)}ms · 압축 ${s.stats.encode_ms.toFixed(1)}ms (프레임당)</div>
+       <div style="margin-top:6px"><button id=kick class=danger>연결 끊기</button></div>`
+    : `연결된 기기 없음${s.state ? ` <span class=mut>(마지막: ${esc(s.device)} · ${esc(s.state)})</span>` : ""}`;
+  $("#kick")?.addEventListener("click", () => act("disconnect"));
+
+  if (st.pair) {
+    $("#qr").innerHTML = st.pair.svg + `<div class="mut" style="text-align:center">${Math.floor(st.pair.left / 60)}분 ${st.pair.left % 60}초 남음</div>`;
+    $("#cancelQr").hidden = false;
+  } else { $("#qr").innerHTML = ""; $("#cancelQr").hidden = true; }
+}
+
+async function act(cmd, args) {
+  busy = true;
+  try { await invoke(cmd, args); } catch (e) { alert(e); }
+  busy = false;
+  refresh();
+}
+$("#makeQr").onclick = () => act("make_qr");
+$("#cancelQr").onclick = () => act("cancel_qr");
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>

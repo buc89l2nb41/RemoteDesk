@@ -1,0 +1,152 @@
+// 휴대폰에서 온 입력을 Windows SendInput으로 넣습니다.
+// 좌표는 0~1 비율 (주 모니터 기준).
+use serde::Deserialize;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "t", rename_all = "lowercase")]
+pub enum Msg {
+    Move { x: f64, y: f64 },
+    Down { b: u8, x: f64, y: f64 },
+    Up { b: u8, x: f64, y: f64 },
+    Wheel { dy: i32, #[serde(default)] dx: i32 },
+    Text { s: String },
+    /// 특수키. mods: "ctrl", "alt", "shift", "win"
+    Key { k: String, #[serde(default)] mods: Vec<String> },
+    Ping { n: f64 },
+    Keyframe,
+    /// 휴대폰이 프레임 하나를 다 그렸다는 알림 (흐름 조절)
+    Ack,
+}
+
+fn send(inputs: &[INPUT]) {
+    unsafe {
+        SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS, x: f64, y: f64, data: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: (x.clamp(0.0, 1.0) * 65535.0).round() as i32,
+                dy: (y.clamp(0.0, 1.0) * 65535.0).round() as i32,
+                mouseData: data as u32,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn key(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    }
+}
+
+fn vk_of(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
+    // (키, 확장키 여부)
+    Some(match name {
+        "Enter" => (VK_RETURN, false),
+        "Backspace" => (VK_BACK, false),
+        "Tab" => (VK_TAB, false),
+        "Escape" => (VK_ESCAPE, false),
+        "Delete" => (VK_DELETE, true),
+        "Home" => (VK_HOME, true),
+        "End" => (VK_END, true),
+        "PageUp" => (VK_PRIOR, true),
+        "PageDown" => (VK_NEXT, true),
+        "ArrowLeft" => (VK_LEFT, true),
+        "ArrowRight" => (VK_RIGHT, true),
+        "ArrowUp" => (VK_UP, true),
+        "ArrowDown" => (VK_DOWN, true),
+        "Space" => (VK_SPACE, false),
+        "Win" => (VK_LWIN, true),
+        "HanEng" => (VK_HANGUL, false),
+        "Hanja" => (VK_HANJA, false),
+        s if s.len() == 2 && s.starts_with('F') || s.len() == 3 && s.starts_with('F') => {
+            let n: u16 = s[1..].parse().ok()?;
+            if !(1..=12).contains(&n) {
+                return None;
+            }
+            (VIRTUAL_KEY(VK_F1.0 + n - 1), false)
+        }
+        s if s.len() == 1 => {
+            let c = s.chars().next()?.to_ascii_uppercase();
+            if c.is_ascii_alphanumeric() {
+                (VIRTUAL_KEY(c as u16), false)
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    })
+}
+
+pub fn handle(m: Msg) {
+    match m {
+        Msg::Move { x, y } => send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y, 0)]),
+        Msg::Down { b, x, y } | Msg::Up { b, x, y } => {
+            let down = matches!(m, Msg::Down { .. });
+            let f = match (b, down) {
+                (0, true) => MOUSEEVENTF_LEFTDOWN,
+                (0, false) => MOUSEEVENTF_LEFTUP,
+                (1, true) => MOUSEEVENTF_MIDDLEDOWN,
+                (1, false) => MOUSEEVENTF_MIDDLEUP,
+                (2, true) => MOUSEEVENTF_RIGHTDOWN,
+                (_, _) => MOUSEEVENTF_RIGHTUP,
+            };
+            send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y, 0), mouse(f, x, y, 0)]);
+        }
+        Msg::Wheel { dy, dx } => {
+            if dy != 0 {
+                send(&[mouse(MOUSEEVENTF_WHEEL, 0.0, 0.0, dy.clamp(-1200, 1200))]);
+            }
+            if dx != 0 {
+                send(&[mouse(MOUSEEVENTF_HWHEEL, 0.0, 0.0, dx.clamp(-1200, 1200))]);
+            }
+        }
+        Msg::Text { s } => {
+            let mut v = Vec::new();
+            for unit in s.chars().take(2000).collect::<String>().encode_utf16() {
+                if unit == '\n' as u16 {
+                    v.push(key(VK_RETURN, 0, KEYBD_EVENT_FLAGS(0)));
+                    v.push(key(VK_RETURN, 0, KEYEVENTF_KEYUP));
+                    continue;
+                }
+                v.push(key(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE));
+                v.push(key(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
+            send(&v);
+        }
+        Msg::Key { k, mods } => {
+            let Some((vk, ext)) = vk_of(&k) else { return };
+            let mod_vks: Vec<VIRTUAL_KEY> = mods
+                .iter()
+                .filter_map(|m| match m.as_str() {
+                    "ctrl" => Some(VK_CONTROL),
+                    "alt" => Some(VK_MENU),
+                    "shift" => Some(VK_SHIFT),
+                    "win" => Some(VK_LWIN),
+                    _ => None,
+                })
+                .collect();
+            let ef = if ext { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+            let mut v = Vec::new();
+            for &m in &mod_vks {
+                v.push(key(m, 0, KEYBD_EVENT_FLAGS(0)));
+            }
+            v.push(key(vk, 0, ef));
+            v.push(key(vk, 0, ef | KEYEVENTF_KEYUP));
+            for &m in mod_vks.iter().rev() {
+                v.push(key(m, 0, KEYEVENTF_KEYUP));
+            }
+            send(&v);
+        }
+        Msg::Ping { .. } | Msg::Keyframe | Msg::Ack => {}
+    }
+}

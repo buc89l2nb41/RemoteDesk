@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>RemoteDesk</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="stage"><canvas id="v"></canvas></div>
+
+<div id="status" class="show"><div id="statusText">연결하는 중…</div><button id="retry" hidden>다시 연결</button></div>
+
+<div id="hud"><span id="hudText"></span></div>
+
+<div id="bar">
+  <div class="row" id="textRow" hidden>
+    <input id="text" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="여기 적고 [보내기]">
+    <button id="sendText" class="primary">보내기</button>
+  </div>
+  <div class="row scroll">
+    <button id="kbd" title="글자 입력">⌨</button>
+    <button data-key="Escape">Esc</button>
+    <button data-key="Tab">Tab</button>
+    <button data-key="Enter">Enter</button>
+    <button data-key="Backspace">⌫</button>
+    <button data-key="ArrowLeft">←</button>
+    <button data-key="ArrowUp">↑</button>
+    <button data-key="ArrowDown">↓</button>
+    <button data-key="ArrowRight">→</button>
+    <button data-mod="ctrl">Ctrl</button>
+    <button data-mod="alt">Alt</button>
+    <button data-mod="shift">Shift</button>
+    <button data-key="Win">Win</button>
+    <button data-combo="ctrl+C">복사</button>
+    <button data-combo="ctrl+V">붙여넣기</button>
+    <button data-combo="ctrl+Z">되돌리기</button>
+    <button data-key="HanEng">한/영</button>
+    <button data-wheel="1">▲</button>
+    <button data-wheel="-1">▼</button>
+    <button id="right" title="다음 탭을 오른쪽 클릭으로">우클릭</button>
+    <select id="quality" title="화질">
+      <option value="1280">보통 (가로 1280)</option>
+      <option value="1920">선명 (가로 1920)</option>
+      <option value="3840">원본 크기</option>
+    </select>
+    <button id="fit" title="확대 원래대로">⤢</button>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>
