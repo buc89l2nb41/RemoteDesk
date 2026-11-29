@@ -1,5 +1,5 @@
 // 휴대폰에서 온 입력을 Windows SendInput으로 넣습니다.
-// 좌표는 0~1 비율 (주 모니터 기준).
+// 터치패드: rel(상대 이동, 픽셀), down/up(현재 위치에서 버튼). move 좌표는 0~1 비율 (주 모니터 기준).
 use serde::Deserialize;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -7,14 +7,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Msg {
     Move { x: f64, y: f64 },
-    Down { b: u8, x: f64, y: f64 },
-    Up { b: u8, x: f64, y: f64 },
+    Rel { dx: i32, dy: i32 },
+    Down { b: u8 },
+    Up { b: u8 },
     Wheel { dy: i32, #[serde(default)] dx: i32 },
     Text { s: String },
     /// 특수키. mods: "ctrl", "alt", "shift", "win"
     Key { k: String, #[serde(default)] mods: Vec<String> },
     Ping { n: f64 },
-    Keyframe,
+    /// 화질 바꾸기: 세로 크기(720p → 720), JPEG 품질(20~95), 초당 장수
+    Quality { max_h: u32, q: u32, fps: u32 },
     /// 휴대폰이 프레임 하나를 다 그렸다는 알림 (흐름 조절)
     Ack,
 }
@@ -66,6 +68,20 @@ fn vk_of(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
         "ArrowDown" => (VK_DOWN, true),
         "Space" => (VK_SPACE, false),
         "Win" => (VK_LWIN, true),
+        "Insert" => (VK_INSERT, true),
+        "PrintScreen" => (VK_SNAPSHOT, true),
+        "ContextMenu" => (VK_APPS, true),
+        "-" => (VK_OEM_MINUS, false),
+        "=" => (VK_OEM_PLUS, false),
+        "[" => (VK_OEM_4, false),
+        "]" => (VK_OEM_6, false),
+        "\\" => (VK_OEM_5, false),
+        ";" => (VK_OEM_1, false),
+        "'" => (VK_OEM_7, false),
+        "," => (VK_OEM_COMMA, false),
+        "." => (VK_OEM_PERIOD, false),
+        "/" => (VK_OEM_2, false),
+        "`" => (VK_OEM_3, false),
         "HanEng" => (VK_HANGUL, false),
         "Hanja" => (VK_HANJA, false),
         s if s.len() == 2 && s.starts_with('F') || s.len() == 3 && s.starts_with('F') => {
@@ -90,7 +106,23 @@ fn vk_of(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
 pub fn handle(m: Msg) {
     match m {
         Msg::Move { x, y } => send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y, 0)]),
-        Msg::Down { b, x, y } | Msg::Up { b, x, y } => {
+        Msg::Rel { dx, dy } => {
+            let input = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: dx.clamp(-2000, 2000),
+                        dy: dy.clamp(-2000, 2000),
+                        mouseData: 0,
+                        dwFlags: MOUSEEVENTF_MOVE,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            send(&[input]);
+        }
+        Msg::Down { b } | Msg::Up { b } => {
             let down = matches!(m, Msg::Down { .. });
             let f = match (b, down) {
                 (0, true) => MOUSEEVENTF_LEFTDOWN,
@@ -100,7 +132,7 @@ pub fn handle(m: Msg) {
                 (2, true) => MOUSEEVENTF_RIGHTDOWN,
                 (_, _) => MOUSEEVENTF_RIGHTUP,
             };
-            send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y, 0), mouse(f, x, y, 0)]);
+            send(&[mouse(f, 0.0, 0.0, 0)]);
         }
         Msg::Wheel { dy, dx } => {
             if dy != 0 {
@@ -147,6 +179,6 @@ pub fn handle(m: Msg) {
             }
             send(&v);
         }
-        Msg::Ping { .. } | Msg::Keyframe | Msg::Ack => {}
+        Msg::Ping { .. } | Msg::Quality { .. } | Msg::Ack => {}
     }
 }

@@ -51,6 +51,12 @@ impl Capturer {
             let desc = dup.GetDesc();
             let width = desc.ModeDesc.Width as usize;
             let height = desc.ModeDesc.Height as usize;
+            // 마우스가 움직이기 전에도 커서 위치를 알 수 있게 (주 모니터는 왼쪽 위가 0,0)
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let cursor = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt)
+                .ok()
+                .filter(|_| pt.x >= 0 && pt.y >= 0 && (pt.x as usize) < width && (pt.y as usize) < height)
+                .map(|_| (pt.x, pt.y));
             Ok(Self {
                 device,
                 context,
@@ -59,7 +65,7 @@ impl Capturer {
                 width,
                 height,
                 buf: vec![0; width * height * 4],
-                cursor: None,
+                cursor,
             })
         }
     }

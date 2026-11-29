@@ -73,10 +73,6 @@ async function refresh() {
   $("#server").innerHTML = sv.on
     ? `<span class=ok>휴대폰 입구 열림</span> <code>${esc(sv.url)}</code> <button id=srvOff>닫기</button>`
     : `<span class=mut>휴대폰 입구 닫힘</span> ${sv.error ? `<div class=bad>${esc(sv.error)}</div>` : ""} <button id=srvOn class=primary>열기</button>`;
-  if (sv.on && !sv.https) $("#server").innerHTML += `<div class=mut style="margin-top:6px">https가 꺼져 있어 <b>사진(JPEG) 방식</b>으로 보냅니다.
-    더 선명하고 데이터가 적은 H.264를 쓰려면: <a href="https://login.tailscale.com/admin/dns" target="_blank">Tailscale 관리 페이지 → DNS</a>에서
-    <b>HTTPS Certificates</b>를 켠 뒤 <button id=srvRe>입구 다시 열기</button></div>`;
-  $("#srvRe")?.addEventListener("click", () => act("set_server", { on: true }));
   $("#srvOff")?.addEventListener("click", () => act("set_server", { on: false }));
   $("#srvOn")?.addEventListener("click", () => act("set_server", { on: true }));
 
@@ -92,7 +88,7 @@ async function refresh() {
   $("#sessionCard").classList.toggle("live", s.active);
   $("#session").innerHTML = s.active
     ? `<b>${esc(s.device)}</b> 가 이 PC를 보고 있습니다 · <span class=mut>${esc(s.state)}</span>
-       <div class=mut>${s.stats.fps}fps · ${s.stats.kbps}kbps · 변환 ${s.stats.convert_ms.toFixed(1)}ms · 압축 ${s.stats.encode_ms.toFixed(1)}ms (프레임당)</div>
+       <div class=mut>${s.stats.fps}장/초 · ${s.stats.kbps}kbps · 변환 ${s.stats.convert_ms.toFixed(1)}ms · JPEG ${s.stats.encode_ms.toFixed(1)}ms (장마다)</div>
        <div style="margin-top:6px"><button id=kick class=danger>연결 끊기</button></div>`
     : `연결된 기기 없음${s.state ? ` <span class=mut>(마지막: ${esc(s.device)} · ${esc(s.state)})</span>` : ""}`;
   $("#kick")?.addEventListener("click", () => act("disconnect"));

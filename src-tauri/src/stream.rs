@@ -1,37 +1,45 @@
 // 화면 보내기 + 입력 받기: 휴대폰과 WebSocket 하나로 주고받습니다 (Tailscale 연결 위).
-// iPhone 브라우저는 WebRTC에 Tailscale 주소를 쓰지 않아서, 이미 잘 되는 웹 연결을 씁니다.
+// (iPhone 브라우저는 WebRTC에 Tailscale 주소를 쓰지 않아서, 이미 잘 되는 웹 연결을 씁니다.)
 //
 // PC → 휴대폰
-//   글자: {"t":"hello",...} {"t":"stats",...} {"t":"pong",...}
-//   바이너리: [종류 1=H.264 2=JPEG][키프레임 0/1][내용]
+//   글자: {"t":"hello",...} {"t":"cur",x,y} {"t":"stats",...} {"t":"pong",...}
+//   바이너리: JPEG 한 장
 // 휴대폰 → PC
-//   글자(JSON): input::Msg (move/down/up/wheel/text/key/ping/keyframe/ack)
+//   글자(JSON): input::Msg (rel/move/down/up/wheel/key/text/ping/ack/quality)
 use crate::capture::{Capturer, Next};
-use crate::encode::{self, out_size, I420, H264};
+use crate::encode::{self, out_size};
 use crate::input;
 use crate::App;
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 휴대폰이 다 그리지 못한 프레임이 이만큼 쌓이면 새 프레임을 만들지 않고 기다립니다.
 const MAX_IN_FLIGHT: i32 = 2;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Mode {
-    H264,
-    Jpeg,
+/// 휴대폰에서 바로 바꿀 수 있는 화질
+pub struct Quality {
+    pub max_h: AtomicU32,
+    pub q: AtomicU32,
+    pub fps: AtomicU32,
+    pub changed: AtomicBool,
 }
 
-pub struct Params {
-    pub mode: Mode,
-    pub max_w: usize,
-    pub fps: u32,
-    pub kbps: u32,
-    pub quality: u8,
+impl Quality {
+    pub fn new(max_h: u32, q: u32, fps: u32) -> Self {
+        let s = Self { max_h: 0.into(), q: 0.into(), fps: 0.into(), changed: true.into() };
+        s.set(max_h, q, fps);
+        s
+    }
+    pub fn set(&self, max_h: u32, q: u32, fps: u32) {
+        self.max_h.store(max_h.clamp(100, 2160), Ordering::SeqCst);
+        self.q.store(q.clamp(20, 95), Ordering::SeqCst);
+        self.fps.store(fps.clamp(1, 60), Ordering::SeqCst);
+        self.changed.store(true, Ordering::SeqCst);
+    }
 }
 
 pub struct Session {
@@ -52,16 +60,16 @@ enum Out {
     Bin(Vec<u8>),
 }
 
-pub async fn run(app: Arc<App>, socket: WebSocket, device: String, p: Params) {
+pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Quality) {
     let id = app.next_session_id();
     let stop = Arc::new(AtomicBool::new(false));
     app.replace_session(Session { stop: stop.clone(), id }, device.clone()).await;
-    app.set_state(id, &format!("연결됨 ({})", if p.mode == Mode::H264 { "H.264" } else { "사진(JPEG)" }));
+    app.set_state(id, "연결됨");
 
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Out>(8);
     let in_flight = Arc::new(AtomicI32::new(0));
-    let keyframe = Arc::new(AtomicBool::new(true));
+    let quality = Arc::new(quality);
     let counters = Arc::new(Counters::default());
 
     // 보내기
@@ -81,10 +89,10 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, p: Params) {
 
     // 캡처·압축 스레드
     {
-        let (stop, keyframe, counters, in_flight, out_tx, app) =
-            (stop.clone(), keyframe.clone(), counters.clone(), in_flight.clone(), out_tx.clone(), app.clone());
+        let (stop, quality, counters, in_flight, out_tx, app) =
+            (stop.clone(), quality.clone(), counters.clone(), in_flight.clone(), out_tx.clone(), app.clone());
         std::thread::spawn(move || {
-            if let Err(e) = stream_loop(&out_tx, &stop, &keyframe, &counters, &in_flight, &p) {
+            if let Err(e) = stream_loop(&out_tx, &stop, &quality, &counters, &in_flight) {
                 app.set_state(id, &format!("화면 보내기 멈춤: {e}"));
             }
             stop.store(true, Ordering::SeqCst);
@@ -141,7 +149,7 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, p: Params) {
             input::Msg::Ping { n } => {
                 let _ = out_tx.try_send(Out::Text(format!("{{\"t\":\"pong\",\"n\":{n}}}")));
             }
-            input::Msg::Keyframe => keyframe.store(true, Ordering::SeqCst),
+            input::Msg::Quality { max_h, q, fps } => quality.set(max_h, q, fps),
             m => input::handle(m),
         }
     }
@@ -155,21 +163,19 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, p: Params) {
 fn stream_loop(
     out: &tokio::sync::mpsc::Sender<Out>,
     stop: &AtomicBool,
-    keyframe: &AtomicBool,
+    quality: &Quality,
     counters: &Counters,
     in_flight: &AtomicI32,
-    p: &Params,
 ) -> Result<()> {
-    let interval = Duration::from_secs_f64(1.0 / p.fps.clamp(1, 60) as f64);
     let mut cap: Option<Capturer> = None;
-    let mut h264: Option<(H264, I420, usize, usize)> = None; // (압축기, 버퍼, 원본 w, h)
     let mut scaled: Vec<u8> = Vec::new();
     let mut have_frame = false;
     let mut dirty = true;
     let mut last_sent = Instant::now() - Duration::from_secs(10);
-    let mut last_key = Instant::now();
     let mut sent_hello = None;
+    let mut sent_cursor: Option<Option<(i32, i32)>> = None;
     while !stop.load(Ordering::SeqCst) {
+        let interval = Duration::from_secs_f64(1.0 / quality.fps.load(Ordering::Relaxed) as f64);
         if cap.is_none() {
             match Capturer::new() {
                 Ok(c) => cap = Some(c),
@@ -181,7 +187,7 @@ fn stream_loop(
             }
         }
         let c = cap.as_mut().unwrap();
-        let wait = interval.saturating_sub(last_sent.elapsed()).as_millis().max(1) as u32;
+        let wait = interval.saturating_sub(last_sent.elapsed()).as_millis().clamp(1, 100) as u32;
         match c.next(wait) {
             Ok(Next::Frame) => {
                 have_frame = true;
@@ -193,77 +199,62 @@ fn stream_loop(
                 continue;
             }
         }
+        if quality.changed.swap(false, Ordering::SeqCst) {
+            dirty = true;
+        }
         if in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
-            // 휴대폰이 5초 넘게 답이 없으면 (화면 꺼짐 등) 다시 시작하고 키프레임부터 보냅니다.
+            // 휴대폰이 5초 넘게 답이 없으면 (화면 꺼짐 등) 다시 시작합니다.
             if last_sent.elapsed() > Duration::from_secs(5) {
                 in_flight.store(0, Ordering::SeqCst);
-                keyframe.store(true, Ordering::SeqCst);
             }
             continue;
         }
         if !have_frame || last_sent.elapsed() < interval {
             continue;
         }
-        // 화면이 그대로면 보내지 않습니다. 사진 방식은 2초에 한 번은 다시 보냅니다.
-        if !dirty && (p.mode == Mode::H264 || last_sent.elapsed() < Duration::from_secs(2)) {
+        // 화면이 그대로면 보내지 않습니다. 2초에 한 번은 다시 보냅니다.
+        if !dirty && last_sent.elapsed() < Duration::from_secs(2) {
             continue;
         }
         let (sw, sh) = (c.width, c.height);
-        let (w, h) = out_size(sw, sh, p.max_w);
+        let (w, h) = out_size(sw, sh, quality.max_h.load(Ordering::Relaxed) as usize);
         if sent_hello != Some((w, h)) {
-            let mode = if p.mode == Mode::H264 { "h264" } else { "jpeg" };
             let _ = out.blocking_send(Out::Text(format!(
-                "{{\"t\":\"hello\",\"mode\":\"{mode}\",\"w\":{w},\"h\":{h},\"sw\":{sw},\"sh\":{sh}}}"
+                "{{\"t\":\"hello\",\"w\":{w},\"h\":{h},\"sw\":{sw},\"sh\":{sh}}}"
             )));
             sent_hello = Some((w, h));
         }
-        let cursor = c.cursor.filter(|&(x, y)| x >= 0 && y >= 0).map(|(x, y)| (x as usize * w / sw, y as usize * h / sh));
+        // 커서 위치 (휴대폰의 '커서 따라 확대'용, 0~1 비율). 바뀌었을 때만 보냅니다.
+        if sent_cursor != Some(c.cursor) {
+            let msg = match c.cursor {
+                Some((x, y)) => format!(
+                    "{{\"t\":\"cur\",\"x\":{:.4},\"y\":{:.4}}}",
+                    x as f64 / sw as f64,
+                    y as f64 / sh as f64
+                ),
+                None => "{\"t\":\"cur\",\"x\":null,\"y\":null}".to_string(),
+            };
+            let _ = out.blocking_send(Out::Text(msg));
+            sent_cursor = Some(c.cursor);
+        }
         let t0 = Instant::now();
-        let (data, key, t1) = match p.mode {
-            Mode::Jpeg => {
-                encode::scale_bgra(&c.buf, sw, sh, &mut scaled, w, h);
-                if let Some((x, y)) = cursor {
-                    encode::draw_cursor_bgra(&mut scaled, w, h, x, y);
-                }
-                let t1 = Instant::now();
-                (encode::jpeg(&scaled, w, h, p.quality)?, true, t1)
-            }
-            Mode::H264 => {
-                if h264.as_ref().map(|e| (e.2, e.3)) != Some((sw, sh)) {
-                    h264 = Some((H264::new(p.kbps * 1000, p.fps as f32)?, I420::new(w, h), sw, sh));
-                    keyframe.store(true, Ordering::SeqCst);
-                }
-                let (enc, yuv, _, _) = h264.as_mut().unwrap();
-                yuv.fill_from_bgra(&c.buf, sw, sh);
-                if let Some((x, y)) = cursor {
-                    yuv.draw_cursor(x, y);
-                }
-                let t1 = Instant::now();
-                if keyframe.swap(false, Ordering::SeqCst) || last_key.elapsed() > Duration::from_secs(20) {
-                    enc.force_key();
-                    last_key = Instant::now();
-                }
-                let d = enc.encode(yuv)?;
-                let key = encode::h264_info(&d).0;
-                (d, key, t1)
-            }
-        };
+        encode::scale_bgra(&c.buf, sw, sh, &mut scaled, w, h);
+        if let Some((x, y)) = c.cursor.filter(|&(x, y)| x >= 0 && y >= 0) {
+            // 작게 줄인 화면에서도 커서가 보이도록 크기를 키웁니다.
+            let scale = if h <= 400 { 1 } else if w <= 1000 { 2 } else { 1 };
+            encode::draw_cursor_bgra(&mut scaled, w, h, x as usize * w / sw, y as usize * h / sh, scale);
+        }
+        let t1 = Instant::now();
+        let data = encode::jpeg(&scaled, w, h, quality.q.load(Ordering::Relaxed) as u8)?;
         let t2 = Instant::now();
         last_sent = t0;
         dirty = false;
-        if data.is_empty() {
-            continue;
-        }
         counters.convert_us.fetch_add((t1 - t0).as_micros() as u64, Ordering::Relaxed);
         counters.encode_us.fetch_add((t2 - t1).as_micros() as u64, Ordering::Relaxed);
         counters.frames.fetch_add(1, Ordering::Relaxed);
         counters.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-        let mut msg = Vec::with_capacity(data.len() + 2);
-        msg.push(if p.mode == Mode::H264 { 1 } else { 2 });
-        msg.push(key as u8);
-        msg.extend_from_slice(&data);
         in_flight.fetch_add(1, Ordering::SeqCst);
-        if out.blocking_send(Out::Bin(msg)).is_err() {
+        if out.blocking_send(Out::Bin(data)).is_err() {
             break;
         }
     }

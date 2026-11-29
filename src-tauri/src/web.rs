@@ -104,27 +104,20 @@ async fn pair(
 
 #[derive(Deserialize)]
 struct WsQ {
-    #[serde(default)]
-    mode: String,
-    #[serde(default = "d_w")]
-    max_w: usize,
+    #[serde(default = "d_h")]
+    max_h: u32,
     #[serde(default = "d_fps")]
     fps: u32,
-    #[serde(default = "d_kbps")]
-    kbps: u32,
     #[serde(default = "d_q")]
-    q: u8,
+    q: u32,
 }
-fn d_w() -> usize {
-    1280
+fn d_h() -> u32 {
+    720
 }
 fn d_fps() -> u32 {
-    30
+    20
 }
-fn d_kbps() -> u32 {
-    4000
-}
-fn d_q() -> u8 {
+fn d_q() -> u32 {
     60
 }
 
@@ -145,14 +138,8 @@ async fn ws(
         crate::log(&format!("  WebSocket 거절: Origin {:?}", headers.get(header::ORIGIN)));
         return (StatusCode::FORBIDDEN, "bad origin").into_response();
     }
-    let p = crate::stream::Params {
-        mode: if q.mode == "h264" { crate::stream::Mode::H264 } else { crate::stream::Mode::Jpeg },
-        max_w: q.max_w.clamp(320, 3840),
-        fps: q.fps.clamp(2, 60),
-        kbps: q.kbps.clamp(300, 20000),
-        quality: q.q.clamp(20, 95),
-    };
-    crate::log(&format!("  WebSocket 시작: {} ({}, 가로 {})", peer.name, q.mode, p.max_w));
+    let p = crate::stream::Quality::new(q.max_h, q.q, q.fps);
+    crate::log(&format!("  WebSocket 시작: {} ({}p, 품질 {}, {}fps)", peer.name, q.max_h, q.q, q.fps));
     let app = ctx.app.clone();
     let name = peer.name.clone();
     up.on_upgrade(move |socket| crate::stream::run(app, socket, name, p))

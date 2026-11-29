@@ -8,44 +8,71 @@
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<div id="stage"><canvas id="v"></canvas></div>
-
-<div id="status" class="show"><div id="statusText">연결하는 중…</div><button id="retry" hidden>다시 연결</button></div>
-
-<div id="hud"><span id="hudText"></span></div>
-
-<div id="bar">
-  <div class="row" id="textRow" hidden>
-    <input id="text" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="여기 적고 [보내기]">
-    <button id="sendText" class="primary">보내기</button>
+<div id="app">
+  <!-- 위: PC 화면 (보기 전용, 두 손가락으로 확대·이동, 두 번 탭 = 원래 크기) -->
+  <div id="screen">
+    <canvas id="v"></canvas>
+    <div id="hud"></div>
+    <div id="zoombar">
+      <button id="zout" title="축소">−</button>
+      <button id="zlvl" title="원래 크기로">1x</button>
+      <button id="zin" title="확대">+</button>
+      <button id="follow" class="on" title="확대했을 때 마우스 커서를 따라 화면 이동">커서 따라가기</button>
+    </div>
+    <div id="status" class="show"><div id="statusText">연결하는 중…</div><button id="retry" hidden>다시 연결</button></div>
   </div>
-  <div class="row scroll">
-    <button id="kbd" title="글자 입력">⌨</button>
-    <button data-key="Escape">Esc</button>
-    <button data-key="Tab">Tab</button>
-    <button data-key="Enter">Enter</button>
-    <button data-key="Backspace">⌫</button>
-    <button data-key="ArrowLeft">←</button>
-    <button data-key="ArrowUp">↑</button>
-    <button data-key="ArrowDown">↓</button>
-    <button data-key="ArrowRight">→</button>
-    <button data-mod="ctrl">Ctrl</button>
-    <button data-mod="alt">Alt</button>
-    <button data-mod="shift">Shift</button>
-    <button data-key="Win">Win</button>
-    <button data-combo="ctrl+C">복사</button>
-    <button data-combo="ctrl+V">붙여넣기</button>
-    <button data-combo="ctrl+Z">되돌리기</button>
-    <button data-key="HanEng">한/영</button>
-    <button data-wheel="1">▲</button>
-    <button data-wheel="-1">▼</button>
-    <button id="right" title="다음 탭을 오른쪽 클릭으로">우클릭</button>
-    <select id="quality" title="화질">
-      <option value="1280">보통 (가로 1280)</option>
-      <option value="1920">선명 (가로 1920)</option>
-      <option value="3840">원본 크기</option>
-    </select>
-    <button id="fit" title="확대 원래대로">⤢</button>
+
+  <!-- 아래: 조작 -->
+  <div id="controls">
+    <div class="toolbar">
+      <button id="showMouse" class="on">마우스</button>
+      <button id="showKbd" class="on">키보드</button>
+      <select id="res" title="화면 크기 (세로 화소)">
+        <option value="1440">1440p</option>
+        <option value="1080">1080p</option>
+        <option value="900">900p</option>
+        <option value="720">720p</option>
+        <option value="540">540p</option>
+        <option value="480">480p</option>
+        <option value="360">360p</option>
+        <option value="240">240p</option>
+        <option value="144">144p</option>
+      </select>
+      <select id="jq" title="JPEG 압축 품질 (높을수록 선명, 데이터 많음)">
+        <option value="90">품질 90%</option>
+        <option value="80">품질 80%</option>
+        <option value="70">품질 70%</option>
+        <option value="60">품질 60%</option>
+        <option value="50">품질 50%</option>
+        <option value="40">품질 40%</option>
+        <option value="30">품질 30%</option>
+      </select>
+      <select id="fps" title="초당 장수">
+        <option value="5">5장/초</option>
+        <option value="10">10장/초</option>
+        <option value="15">15장/초</option>
+        <option value="20">20장/초</option>
+        <option value="30">30장/초</option>
+      </select>
+      <select id="speed" title="마우스 속도">
+        <option value="1">마우스 1</option><option value="2">마우스 2</option><option value="3">마우스 3</option>
+        <option value="4">마우스 4</option><option value="5">마우스 5</option><option value="6">마우스 6</option>
+        <option value="7">마우스 7</option><option value="8">마우스 8</option><option value="9">마우스 9</option>
+        <option value="10">마우스 10</option>
+      </select>
+      <button id="tapClick" title="패드를 톡 치면 클릭">패드 탭 클릭</button>
+    </div>
+
+    <div id="mouse">
+      <div id="pad"><span>터치패드<br><small>한 손가락: 이동 · 두 손가락: 스크롤</small></span></div>
+      <div class="clicks">
+        <button id="lbtn" class="click">왼쪽 클릭</button>
+        <button id="mbtn" class="click mid">가운데</button>
+        <button id="rbtn" class="click">오른쪽 클릭</button>
+      </div>
+    </div>
+
+    <div id="kbd"></div>
   </div>
 </div>
 <script src="/app.js"></script>
