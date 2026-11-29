@@ -34,6 +34,9 @@ pub struct Allowed {
     pub added: u64,
     #[serde(default)]
     pub last_seen: u64,
+    /// 휴대폰 화면 설정 (화질, 마우스 속도 등). 휴대폰 브라우저가 저장을 지워도 남도록 PC에 둡니다.
+    #[serde(default)]
+    pub prefs: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -208,6 +211,23 @@ impl Access {
         }
     }
 
+    pub fn prefs(&self, id: &str) -> serde_json::Value {
+        self.allowed.iter().find(|a| a.id == id).map(|a| a.prefs.clone()).unwrap_or_default()
+    }
+
+    /// 허락된 기기의 설정만 저장합니다 (작은 글자 값만, 4KB까지).
+    pub fn set_prefs(&mut self, id: &str, v: serde_json::Value) -> bool {
+        let ok = v.is_object() && v.to_string().len() <= 4096;
+        match self.allowed.iter_mut().find(|a| a.id == id) {
+            Some(a) if ok => {
+                a.prefs = v;
+                self.save();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn set_allowed(&mut self, id: &str, on: bool) {
         if on {
             if self.allowed.iter().any(|a| a.id == id) {
@@ -215,7 +235,7 @@ impl Access {
             }
             let p = self.peers.iter().find(|p| p.id == id && p.mine).cloned();
             if let Some(p) = p {
-                self.allowed.push(Allowed { id: p.id, name: p.name, os: p.os, added: now_secs(), last_seen: 0 });
+                self.allowed.push(Allowed { id: p.id, name: p.name, os: p.os, added: now_secs(), last_seen: 0, prefs: Default::default() });
             }
         } else {
             self.allowed.retain(|a| a.id != id);
@@ -265,6 +285,7 @@ impl Access {
                 os: peer.os.clone(),
                 added: now_secs(),
                 last_seen: now_secs(),
+                prefs: Default::default(),
             });
             self.save();
         }

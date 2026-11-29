@@ -145,6 +145,31 @@ async fn ws(
     up.on_upgrade(move |socket| crate::stream::run(app, socket, name, p))
 }
 
+async fn get_prefs(State(ctx): State<Ctx>, axum::Extension(peer): axum::Extension<crate::access::Peer>) -> Response {
+    let v = ctx.app.access.lock().unwrap().prefs(&peer.id);
+    axum::Json(if v.is_object() { v } else { serde_json::json!({}) }).into_response()
+}
+
+async fn set_prefs(
+    State(ctx): State<Ctx>,
+    axum::Extension(peer): axum::Extension<crate::access::Peer>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    // 다른 사이트가 몰래 보내는 요청을 막습니다 (이 머리글은 다른 사이트에서 붙일 수 없음).
+    if headers.get("x-remotedesk").is_none() {
+        return (StatusCode::FORBIDDEN, "missing header").into_response();
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return (StatusCode::BAD_REQUEST, "bad json").into_response();
+    };
+    if ctx.app.access.lock().unwrap().set_prefs(&peer.id, v) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (StatusCode::BAD_REQUEST, "not saved (not an allowed device, or over 4KB)").into_response()
+    }
+}
+
 pub fn router(ctx: Ctx) -> Router {
     Router::new()
         .route("/", get(|| async { Html(INDEX) }))
@@ -152,6 +177,7 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }))
         .route("/pair", get(pair))
         .route("/ws", get(ws))
+        .route("/api/prefs", get(get_prefs).post(set_prefs))
         .layer(middleware::from_fn_with_state(ctx.clone(), guard))
         .with_state(ctx)
 }

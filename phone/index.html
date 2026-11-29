@@ -73,6 +73,12 @@
       <input type="checkbox" id="follow"></label>
   </div>
 </div>
-<script src="/app.js"></script>
+<script>
+// PC에 저장된 이 기기의 설정을 먼저 받아 온 뒤 시작합니다.
+fetch("/api/prefs").then((r) => r.ok ? r.json() : {}).catch(() => ({})).then((p) => {
+  window.__prefs = p;
+  const s = document.createElement("script"); s.src = "/app.js"; document.body.appendChild(s);
+});
+</script>
 </body>
 </html>

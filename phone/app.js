@@ -2,9 +2,20 @@
 // 위: PC 화면 (JPEG, 보기 전용) / 아래: 터치패드 + 클릭 버튼 + 버튼식 키보드
 "use strict";
 const $ = (s) => document.querySelector(s);
+// 설정은 PC에 이 기기 이름으로 저장합니다 (휴대폰 브라우저가 저장을 지워도 남도록).
+// 페이지가 열릴 때 PC에서 받아 온 값으로 시작합니다.
+const prefs = Object.assign({}, window.__prefs || {});
+let savePrefsTimer = 0;
 const store = {
-  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  get(k, d) { return prefs[k] ?? d; },
+  set(k, v) {
+    if (prefs[k] === String(v)) return;
+    prefs[k] = String(v);
+    clearTimeout(savePrefsTimer);
+    savePrefsTimer = setTimeout(() => {
+      fetch("/api/prefs", { method: "POST", headers: { "content-type": "application/json", "x-remotedesk": "1" }, body: JSON.stringify(prefs) }).catch(() => {});
+    }, 400);
+  },
 };
 const cv = $("#v"), ctx = cv.getContext("2d"), screenEl = $("#screen");
 const statusBox = $("#status"), statusText = $("#statusText");
@@ -33,9 +44,11 @@ function showTab(name) {
   $("#kbd").hidden = name !== "kbd";
   $("#tabMouse").classList.toggle("on", name === "mouse");
   $("#tabKbd").classList.toggle("on", name === "kbd");
+  curTab = name;
   store.set("rd.tab", name);
   setTimeout(layout, 30);
 }
+let curTab = "mouse";
 $("#tabMouse").onclick = () => showTab("mouse");
 $("#tabKbd").onclick = () => showTab("kbd");
 
@@ -258,7 +271,7 @@ function followCursor(center) {
   pad.addEventListener("touchcancel", end, { passive: false });
   // PC 브라우저로 시험할 때: 마우스로 끌기 = 이동
   let md = null;
-  pad.addEventListener("mousedown", (e) => { md = { x: e.clientX, y: e.clientY }; });
+  pad.addEventListener("mousedown", (e) => { if (!fromTouch()) md = { x: e.clientX, y: e.clientY }; });
   window.addEventListener("mouseup", () => { md = null; });
   pad.addEventListener("mousemove", (e) => {
     if (!md) return;
@@ -268,11 +281,16 @@ function followCursor(center) {
   });
 }
 
+let lastTouchAt = 0;
+document.addEventListener("touchstart", () => { lastTouchAt = performance.now(); }, { capture: true, passive: true });
+document.addEventListener("touchend", () => { lastTouchAt = performance.now(); }, { capture: true, passive: true });
+const fromTouch = () => performance.now() - lastTouchAt < 1000;
+
 // 클릭 버튼: 누르고 있는 동안 버튼이 눌린 상태 → 누른 채 패드를 움직이면 드래그
 function holdButton(el, b) {
   let down = false;
-  const press = (e) => { e.preventDefault(); if (down) return; down = true; el.classList.add("down"); send({ t: "down", b }); };
-  const release = (e) => { e && e.preventDefault(); if (!down) return; down = false; el.classList.remove("down"); send({ t: "up", b }); };
+  const press = (e) => { if (e.type === "mousedown" && fromTouch()) return; e.preventDefault(); if (down) return; down = true; el.classList.add("down"); send({ t: "down", b }); };
+  const release = (e) => { if (e && e.type === "mouseup" && fromTouch()) return; e && e.cancelable && e.preventDefault(); if (!down) return; down = false; el.classList.remove("down"); send({ t: "up", b }); };
   el.addEventListener("touchstart", press, { passive: false });
   el.addEventListener("touchend", release, { passive: false });
   el.addEventListener("touchcancel", release, { passive: false });
@@ -318,20 +336,35 @@ let layer = "abc";
 const mods = { shift: 0, ctrl: 0, alt: 0, win: 0 }; // 0 꺼짐, 1 다음 키 한 번, 2 고정
 const modTapAt = {};
 
+let keyEls = [];
+function keyText(key) {
+  if (key.k === "Space") return "";
+  if (mods.shift && SHIFT[key.l]) return SHIFT[key.l];
+  if (mods.shift && key.k.length === 1 && /[a-z]/.test(key.l)) return key.l.toUpperCase();
+  return key.l;
+}
+// 수정키 상태·⇧ 글자만 그 자리에서 바꿉니다
+function refreshKbd() {
+  for (const [b, key] of keyEls) {
+    if (b.firstChild && b.firstChild.nodeType === 3) b.firstChild.nodeValue = keyText(key);
+    if (key.mod) { b.classList.toggle("on", mods[key.k] === 1); b.classList.toggle("lock", mods[key.k] === 2); }
+  }
+}
 function renderKbd() {
   const kb = $("#kbd");
   kb.innerHTML = "";
+  keyEls = [];
   for (const row of LAYERS[layer]) {
     const r = document.createElement("div");
     r.className = "krow";
     for (const key of row) {
       const b = document.createElement("button");
       b.className = "k " + (key.c || "") + (key.mod ? " mod" : "");
-      const up = mods.shift && SHIFT[key.l] ? SHIFT[key.l] : key.k.length === 1 && /[a-z]/.test(key.l) && mods.shift ? key.l.toUpperCase() : key.l;
-      b.textContent = key.k === "Space" ? "" : up;
+      b.appendChild(document.createTextNode(keyText(key)));
       if (KO[key.l]) { const s = document.createElement("small"); s.textContent = KO[key.l]; b.appendChild(s); }
       if (key.mod) b.classList.toggle("on", mods[key.k] === 1), b.classList.toggle("lock", mods[key.k] === 2);
       bindKey(b, key);
+      keyEls.push([b, key]);
       r.appendChild(b);
     }
     kb.appendChild(r);
@@ -341,14 +374,21 @@ function renderKbd() {
 
 function pressKey(key) {
   if (key.layer) { layer = key.k; renderKbd(); return; }
+  if (key.k === "win" && !key.asMod) { // [Win] 톡 = Win 키 하나 (시작 메뉴)
+    const active = Object.keys(mods).filter((m) => mods[m] && m !== "win");
+    send({ t: "key", k: "Win", mods: active });
+    for (const m of active) if (mods[m] === 1) mods[m] = 0;
+    mods.win = 0;
+    refreshKbd();
+    return;
+  }
   if (key.mod) {
     const now = performance.now(), m = key.k;
     if (mods[m] === 0) mods[m] = 1;
     else if (mods[m] === 1 && now - (modTapAt[m] || 0) < 400) mods[m] = 2; // 빠르게 두 번 = 고정
     else mods[m] = 0;
     modTapAt[m] = now;
-    renderKbd();
-showTab(store.get("rd.tab", "mouse"));
+    refreshKbd();
     return;
   }
   const active = Object.keys(mods).filter((m) => mods[m]);
@@ -356,29 +396,43 @@ showTab(store.get("rd.tab", "mouse"));
   send({ t: "key", k: key.k, mods: all });
   if (active.some((m) => mods[m] === 1)) {
     for (const m of active) if (mods[m] === 1) mods[m] = 0;
-    renderKbd();
-showTab(store.get("rd.tab", "mouse"));
+    refreshKbd();
   }
 }
 
 // 누르고 있으면 반복 (⌫, 방향키 등)
 function bindKey(el, key) {
-  let t1 = 0, t2 = 0;
+  let t1 = 0, t2 = 0, longWin = false;
+  const isWin = key.k === "win";
   const stop = () => { clearTimeout(t1); clearInterval(t2); el.classList.remove("down"); };
   const start = (e) => {
+    if (e.type === "mousedown" && fromTouch()) return; // 터치 뒤에 오는 가짜 마우스 이벤트
     e.preventDefault();
     el.classList.add("down");
+    if (isWin) {
+      // [Win]: 톡 = 시작 메뉴, 길게(0.45초) = 다음 키와 같이 (Win+E 등)
+      longWin = false;
+      t1 = setTimeout(() => { longWin = true; pressKey({ ...key, asMod: true }); }, 450);
+      return;
+    }
     pressKey(key);
     if (!key.mod && !key.layer && !key.combo && key.k !== "HanEng") {
       t1 = setTimeout(() => { t2 = setInterval(() => pressKey(key), 70); }, 450);
     }
   };
+  const end = (e) => {
+    if (e && e.type === "mouseup" && fromTouch()) return;
+    if (e && e.cancelable) e.preventDefault();
+    const wasDown = el.classList.contains("down");
+    stop();
+    if (isWin && wasDown && !longWin) pressKey(key);
+  };
   el.addEventListener("touchstart", start, { passive: false });
-  el.addEventListener("touchend", (e) => { e.preventDefault(); stop(); }, { passive: false });
-  el.addEventListener("touchcancel", stop);
+  el.addEventListener("touchend", end, { passive: false });
+  el.addEventListener("touchcancel", () => { stop(); longWin = true; });
   el.addEventListener("mousedown", start);
-  el.addEventListener("mouseup", stop);
-  el.addEventListener("mouseleave", stop);
+  el.addEventListener("mouseup", end);
+  el.addEventListener("mouseleave", () => { stop(); longWin = true; });
 }
 renderKbd();
 showTab(store.get("rd.tab", "mouse"));
