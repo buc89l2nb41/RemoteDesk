@@ -156,6 +156,7 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
     stop.store(true, Ordering::SeqCst);
     drop(out_tx);
     sender.abort();
+    input::release_all();
     app.set_state(id, "끊김");
     app.end_session(id).await;
 }

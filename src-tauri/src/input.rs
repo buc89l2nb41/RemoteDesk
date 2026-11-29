@@ -5,6 +5,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "lowercase")]
+// keydown / keyup 은 소문자 이름
 pub enum Msg {
     Move { x: f64, y: f64 },
     Rel { dx: i32, dy: i32 },
@@ -14,6 +15,9 @@ pub enum Msg {
     Text { s: String },
     /// 특수키. mods: "ctrl", "alt", "shift", "win"
     Key { k: String, #[serde(default)] mods: Vec<String> },
+    /// 키를 누른 채로 두기 / 떼기 (Win 키처럼 실제 키보드와 같게)
+    KeyDown { k: String },
+    KeyUp { k: String },
     Ping { n: f64 },
     /// 화질 바꾸기: 세로 크기(720p → 720), JPEG 품질(20~95), 초당 장수
     Quality { max_h: u32, q: u32, fps: u32 },
@@ -103,6 +107,17 @@ fn vk_of(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
     })
 }
 
+/// 누른 채로 둔 키. 연결이 끊기면 모두 뗍니다 (PC에 Win이 눌린 채 남지 않게).
+static HELD: std::sync::Mutex<Vec<(VIRTUAL_KEY, bool)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn release_all() {
+    let held: Vec<_> = std::mem::take(&mut *HELD.lock().unwrap());
+    for (vk, ext) in held {
+        let ef = if ext { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+        send(&[key(vk, 0, ef | KEYEVENTF_KEYUP)]);
+    }
+}
+
 pub fn handle(m: Msg) {
     match m {
         Msg::Move { x, y } => send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y, 0)]),
@@ -178,6 +193,21 @@ pub fn handle(m: Msg) {
                 v.push(key(m, 0, KEYEVENTF_KEYUP));
             }
             send(&v);
+        }
+        Msg::KeyDown { k } => {
+            let Some((vk, ext)) = vk_of(&k) else { return };
+            let mut held = HELD.lock().unwrap();
+            if !held.iter().any(|(v, _)| *v == vk) {
+                held.push((vk, ext));
+                let ef = if ext { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+                send(&[key(vk, 0, ef)]);
+            }
+        }
+        Msg::KeyUp { k } => {
+            let Some((vk, ext)) = vk_of(&k) else { return };
+            HELD.lock().unwrap().retain(|(v, _)| *v != vk);
+            let ef = if ext { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+            send(&[key(vk, 0, ef | KEYEVENTF_KEYUP)]);
         }
         Msg::Ping { .. } | Msg::Quality { .. } | Msg::Ack => {}
     }

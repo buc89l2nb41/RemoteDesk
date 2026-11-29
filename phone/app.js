@@ -79,7 +79,7 @@ function connect() {
   const qs = new URLSearchParams({ max_h: m.max_h, q: m.q, fps: m.fps });
   ws = new WebSocket(`ws://${location.host}/ws?${qs}`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => showStatus("화면 기다리는 중…", false);
+  ws.onopen = () => { showStatus("화면 기다리는 중…", false); if (winHeld) { winHeld = false; refreshKbd(); } };
   ws.onclose = () => { if (g === gen) showStatus("연결이 끊겼습니다.", true); };
   ws.onmessage = async (e) => {
     if (g !== gen) return;
@@ -311,7 +311,7 @@ const K = (k, o = {}) => ({ k, l: o.l ?? k, ...o });
 const letters = (s) => [...s].map((c) => K(c));
 const special = [K("Escape", { l: "Esc", c: "fn" }), K("Tab", { c: "fn" }), K("ArrowLeft", { l: "←" }), K("ArrowUp", { l: "↑" }), K("ArrowDown", { l: "↓" }), K("ArrowRight", { l: "→" }), K("Delete", { l: "Del", c: "fn" }), K("Home", { c: "fn" }), K("End", { c: "fn" })];
 const bottom = (layerKey, layerLabel) => [
-  K("ctrl", { l: "Ctrl", mod: true, c: "fn" }), K("win", { l: "Win", mod: true, c: "fn" }), K("alt", { l: "Alt", mod: true, c: "fn" }),
+  K("ctrl", { l: "Ctrl", mod: true, c: "fn" }), K("win", { l: "Win", c: "fn" }), K("alt", { l: "Alt", mod: true, c: "fn" }),
   K("HanEng", { l: "한/영", c: "fn w15" }), K("Space", { l: "", c: "w5" }), K(layerKey, { l: layerLabel, layer: true, c: "fn w15" }),
 ];
 const LAYERS = {
@@ -333,7 +333,8 @@ const LAYERS = {
   ],
 };
 let layer = "abc";
-const mods = { shift: 0, ctrl: 0, alt: 0, win: 0 }; // 0 꺼짐, 1 다음 키 한 번, 2 고정
+const mods = { shift: 0, ctrl: 0, alt: 0 }; // 0 꺼짐, 1 다음 키 한 번, 2 고정
+let winHeld = false; // PC에서 Win 키가 눌린 채인지
 const modTapAt = {};
 
 let keyEls = [];
@@ -347,7 +348,8 @@ function keyText(key) {
 function refreshKbd() {
   for (const [b, key] of keyEls) {
     if (b.firstChild && b.firstChild.nodeType === 3) b.firstChild.nodeValue = keyText(key);
-    if (key.mod) { b.classList.toggle("on", mods[key.k] === 1); b.classList.toggle("lock", mods[key.k] === 2); }
+    if (key.k === "win") b.classList.toggle("on", winHeld);
+    else if (key.mod) { b.classList.toggle("on", mods[key.k] === 1); b.classList.toggle("lock", mods[key.k] === 2); }
   }
 }
 function renderKbd() {
@@ -374,11 +376,11 @@ function renderKbd() {
 
 function pressKey(key) {
   if (key.layer) { layer = key.k; renderKbd(); return; }
-  if (key.k === "win" && !key.asMod) { // [Win] 톡 = Win 키 하나 (시작 메뉴)
-    const active = Object.keys(mods).filter((m) => mods[m] && m !== "win");
-    send({ t: "key", k: "Win", mods: active });
-    for (const m of active) if (mods[m] === 1) mods[m] = 0;
-    mods.win = 0;
+  if (key.k === "win") {
+    // 실제 키보드처럼: 톡 = PC에서 Win을 누른 채로 (불 켜짐). 다음 키를 누르면 Win+그 키 후 Win을 뗌.
+    // 다른 키 없이 한 번 더 톡 = Win을 뗌 → 시작 메뉴.
+    if (!winHeld) { send({ t: "keydown", k: "Win" }); winHeld = true; }
+    else { send({ t: "keyup", k: "Win" }); winHeld = false; }
     refreshKbd();
     return;
   }
@@ -394,6 +396,7 @@ function pressKey(key) {
   const active = Object.keys(mods).filter((m) => mods[m]);
   const all = [...new Set([...(key.combo || []), ...active])];
   send({ t: "key", k: key.k, mods: all });
+  if (winHeld) { send({ t: "keyup", k: "Win" }); winHeld = false; refreshKbd(); }
   if (active.some((m) => mods[m] === 1)) {
     for (const m of active) if (mods[m] === 1) mods[m] = 0;
     refreshKbd();
@@ -402,37 +405,28 @@ function pressKey(key) {
 
 // 누르고 있으면 반복 (⌫, 방향키 등)
 function bindKey(el, key) {
-  let t1 = 0, t2 = 0, longWin = false;
-  const isWin = key.k === "win";
+  let t1 = 0, t2 = 0;
   const stop = () => { clearTimeout(t1); clearInterval(t2); el.classList.remove("down"); };
   const start = (e) => {
     if (e.type === "mousedown" && fromTouch()) return; // 터치 뒤에 오는 가짜 마우스 이벤트
     e.preventDefault();
     el.classList.add("down");
-    if (isWin) {
-      // [Win]: 톡 = 시작 메뉴, 길게(0.45초) = 다음 키와 같이 (Win+E 등)
-      longWin = false;
-      t1 = setTimeout(() => { longWin = true; pressKey({ ...key, asMod: true }); }, 450);
-      return;
-    }
     pressKey(key);
-    if (!key.mod && !key.layer && !key.combo && key.k !== "HanEng") {
+    if (!key.mod && !key.layer && !key.combo && key.k !== "HanEng" && key.k !== "win") {
       t1 = setTimeout(() => { t2 = setInterval(() => pressKey(key), 70); }, 450);
     }
   };
   const end = (e) => {
     if (e && e.type === "mouseup" && fromTouch()) return;
     if (e && e.cancelable) e.preventDefault();
-    const wasDown = el.classList.contains("down");
     stop();
-    if (isWin && wasDown && !longWin) pressKey(key);
   };
   el.addEventListener("touchstart", start, { passive: false });
   el.addEventListener("touchend", end, { passive: false });
-  el.addEventListener("touchcancel", () => { stop(); longWin = true; });
+  el.addEventListener("touchcancel", stop);
   el.addEventListener("mousedown", start);
   el.addEventListener("mouseup", end);
-  el.addEventListener("mouseleave", () => { stop(); longWin = true; });
+  el.addEventListener("mouseleave", stop);
 }
 renderKbd();
 showTab(store.get("rd.tab", "mouse"));
