@@ -62,3 +62,11 @@ button.on { background:var(--on); }
 .opt small { color:var(--mut); font-size:11px; line-height:1.4; }
 .opt select { min-width:92px; }
 .opt input[type=checkbox] { width:24px; height:24px; flex:none; }
+
+/* 아이폰 배치 키보드 */
+.k.spacer { visibility:hidden; pointer-events:none; }
+.k.enter { background:#1e3a8a; }
+.k.hanEng { font-size:12px; }
+.kpop { position:fixed; z-index:20; display:flex; gap:2px; padding:4px; background:#334155; border-radius:10px; box-shadow:0 4px 14px #0009; pointer-events:none; }
+.kpop span { min-width:40px; height:46px; display:flex; align-items:center; justify-content:center; font-size:22px; border-radius:8px; color:var(--fg); }
+.kpop span.sel { background:var(--on); }

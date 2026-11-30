@@ -99,6 +99,29 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
         });
     }
 
+    // PC의 한/영 상태를 휴대폰에 알립니다 (휴대폰 키보드 글자가 따라 바뀜)
+    {
+        let (stop, out_tx) = (stop.clone(), out_tx.clone());
+        std::thread::spawn(move || {
+            let mut last: Option<Option<bool>> = None;
+            while !stop.load(Ordering::SeqCst) {
+                let now = input::ime_korean();
+                if last != Some(now) {
+                    let v = match now {
+                        Some(true) => "true",
+                        Some(false) => "false",
+                        None => "null",
+                    };
+                    if out_tx.blocking_send(Out::Text(format!("{{\"t\":\"ime\",\"ko\":{v}}}"))).is_err() {
+                        break;
+                    }
+                    last = Some(now);
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+    }
+
     // 1초마다 숫자
     {
         let (stop, counters, app, out_tx) = (stop.clone(), counters.clone(), app.clone(), out_tx.clone());

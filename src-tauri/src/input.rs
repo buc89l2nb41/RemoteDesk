@@ -107,6 +107,38 @@ fn vk_of(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
     })
 }
 
+/// 지금 PC에서 앞에 있는 창의 한글 입력 상태. true = 한글, false = 영어, None = 알 수 없음
+pub fn ime_korean() -> Option<bool> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::Ime::{ImmGetDefaultIMEWnd, IME_CMODE_NATIVE};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_IME_CONTROL};
+    const IMC_GETCONVERSIONMODE: usize = 1;
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let ime = ImmGetDefaultIMEWnd(hwnd);
+        if ime.is_invalid() {
+            return None;
+        }
+        let mut res: usize = 0;
+        let r = SendMessageTimeoutW(
+            ime,
+            WM_IME_CONTROL,
+            WPARAM(IMC_GETCONVERSIONMODE),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            100,
+            Some(&mut res),
+        );
+        if r.0 == 0 {
+            return None;
+        }
+        Some(res as u32 & IME_CMODE_NATIVE.0 != 0)
+    }
+}
+
 /// 누른 채로 둔 키. 연결이 끊기면 모두 뗍니다 (PC에 Win이 눌린 채 남지 않게).
 static HELD: std::sync::Mutex<Vec<(VIRTUAL_KEY, bool)>> = std::sync::Mutex::new(Vec::new());
 

@@ -89,7 +89,8 @@ function connect() {
         cv.width = m.w; cv.height = m.h;
         screenEl.style.setProperty("--ar", `${m.w}/${m.h}`);
         layout();
-      } else if (m.t === "cur") { cursor = m.x == null ? null : m; followCursor(); }
+      } else if (m.t === "ime") setIme(m.ko);
+      else if (m.t === "cur") { cursor = m.x == null ? null : m; followCursor(); }
       else if (m.t === "stats") stats = m;
       else if (m.t === "pong") rtt = performance.now() - m.n;
       return;
@@ -303,51 +304,84 @@ holdButton($("#lbtn"), 0);
 holdButton($("#mbtn"), 1);
 holdButton($("#rbtn"), 2);
 
-// ---------- 버튼식 키보드 ----------
-// 누르는 즉시 PC에 그 키가 눌립니다. 한글은 [한/영]으로 PC의 한글 입력기를 바꿔서 씁니다.
+// ---------- 버튼식 키보드 (아이폰 배치) ----------
+// 누르는 즉시 PC에 그 키가 눌립니다. 한글은 PC의 한글 입력기로 들어갑니다.
+// 키 글자는 PC의 한/영 상태를 따라 바뀝니다 (PC가 200ms마다 알려 줌).
+// 글자 키를 꾹 누르면 아이폰처럼 위에 고를 것이 뜹니다 (a → A, ㄱ → ㄲ, ㅐ → ㅒ …).
 const KO = { q: "ㅂ", w: "ㅈ", e: "ㄷ", r: "ㄱ", t: "ㅅ", y: "ㅛ", u: "ㅕ", i: "ㅑ", o: "ㅐ", p: "ㅔ", a: "ㅁ", s: "ㄴ", d: "ㅇ", f: "ㄹ", g: "ㅎ", h: "ㅗ", j: "ㅓ", k: "ㅏ", l: "ㅣ", z: "ㅋ", x: "ㅌ", c: "ㅊ", v: "ㅍ", b: "ㅠ", n: "ㅜ", m: "ㅡ" };
-const SHIFT = { "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")", "-": "_", "=": "+", "[": "{", "]": "}", "\\": "|", ";": ":", "'": '"', ",": "<", ".": ">", "/": "?", "`": "~" };
+const KO_SHIFT = { q: "ㅃ", w: "ㅉ", e: "ㄸ", r: "ㄲ", t: "ㅆ", o: "ㅒ", p: "ㅖ" };
+let imeKo = null;    // PC가 알려 준 한/영 상태 (null = 모름)
+let localKo = false; // PC가 알려 주지 않을 때 휴대폰이 기억하는 값
+const isKo = () => imeKo ?? localKo;
+function setIme(v) { imeKo = v; refreshKbd(); }
+
 const K = (k, o = {}) => ({ k, l: o.l ?? k, ...o });
-const letters = (s) => [...s].map((c) => K(c));
-const special = [K("Escape", { l: "Esc", c: "fn" }), K("Tab", { c: "fn" }), K("ArrowLeft", { l: "←" }), K("ArrowUp", { l: "↑" }), K("ArrowDown", { l: "↓" }), K("ArrowRight", { l: "→" }), K("Delete", { l: "Del", c: "fn" }), K("Home", { c: "fn" }), K("End", { c: "fn" })];
+const letters = (s) => [...s].map((c) => K(c, { letter: true }));
+const chars = (s) => [...s].map((c) => K(c, { text: c }));
+const SP = (g = 0.5) => K("", { spacer: true, g });
+const TOP = [
+  K("Escape", { l: "Esc", c: "fn" }), K("Tab", { c: "fn" }),
+  K("ctrl", { l: "Ctrl", mod: true, c: "fn" }), K("alt", { l: "Alt", mod: true, c: "fn" }), K("win", { l: "Win", c: "fn" }),
+  K("fn", { l: "Fn", layer: true, c: "fn" }),
+  K("ArrowLeft", { l: "←" }), K("ArrowUp", { l: "↑" }), K("ArrowDown", { l: "↓" }), K("ArrowRight", { l: "→" }),
+];
+const BS = K("Backspace", { l: "⌫", c: "fn w15", repeat: true });
 const bottom = (layerKey, layerLabel) => [
-  K("ctrl", { l: "Ctrl", mod: true, c: "fn" }), K("win", { l: "Win", c: "fn" }), K("alt", { l: "Alt", mod: true, c: "fn" }),
-  K("HanEng", { l: "한/영", c: "fn w15" }), K("Space", { l: "", c: "w5" }), K(layerKey, { l: layerLabel, layer: true, c: "fn w15" }),
+  K(layerKey, { l: layerLabel, layer: true, c: "fn w15" }),
+  K("HanEng", { l: "한/영", c: "fn w15 hanEng" }),
+  K("Space", { l: "space", c: "fn w5", repeat: true }),
+  K("Enter", { l: "Enter", c: "fn w2 enter" }),
 ];
 const LAYERS = {
   abc: [
-    special,
-    letters("1234567890"),
+    TOP,
     letters("qwertyuiop"),
-    [...letters("asdfghjkl"), K("Backspace", { l: "⌫" })],
-    [K("shift", { l: "⇧", mod: true }), ...letters("zxcvbnm"), K("Enter", { l: "Enter", c: "fn w2" })],
-    bottom("sym", "기호"),
+    [SP(), ...letters("asdfghjkl"), SP()],
+    [K("shift", { l: "⇧", mod: true, c: "w15" }), SP(0.25), ...letters("zxcvbnm"), SP(0.25), BS],
+    bottom("num", "123"),
+  ],
+  num: [
+    TOP,
+    chars("1234567890"),
+    chars('-/:;()₩&@"'),
+    [K("sym", { l: "#+=", layer: true, c: "fn w15" }), SP(0.25), ...chars(".,?!'"), SP(0.25), BS],
+    bottom("abc", "abc"),
   ],
   sym: [
-    special,
+    TOP,
+    chars("[]{}#%^*+="),
+    chars("_\\|~<>$€£•"),
+    [K("num", { l: "123", layer: true, c: "fn w15" }), SP(0.25), ...chars(".,?!`"), SP(0.25), BS],
+    bottom("abc", "abc"),
+  ],
+  fn: [
+    TOP,
     ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"].map((f) => K(f, { c: "fn" })),
-    [K("F11", { c: "fn" }), K("F12", { c: "fn" }), K("PrintScreen", { l: "PrtSc", c: "fn" }), K("Insert", { l: "Ins", c: "fn" }), K("PageUp", { l: "PgUp", c: "fn" }), K("PageDown", { l: "PgDn", c: "fn" }), K("ContextMenu", { l: "메뉴", c: "fn" }), K("Backspace", { l: "⌫" })],
-    letters("`-=[]\\;',./"),
-    [K("shift", { l: "⇧", mod: true }), K("c", { l: "복사", combo: ["ctrl"], c: "fn" }), K("v", { l: "붙여넣기", combo: ["ctrl"], c: "fn" }), K("x", { l: "잘라내기", combo: ["ctrl"], c: "fn" }), K("z", { l: "되돌리기", combo: ["ctrl"], c: "fn" }), K("a", { l: "전체선택", combo: ["ctrl"], c: "fn" }), K("Enter", { l: "Enter", c: "fn w15" })],
+    [K("F11", { c: "fn" }), K("F12", { c: "fn" }), K("PrintScreen", { l: "PrtSc", c: "fn" }), K("Insert", { l: "Ins", c: "fn" }), K("Delete", { l: "Del", c: "fn", repeat: true }), K("Home", { c: "fn" }), K("End", { c: "fn" }), K("PageUp", { l: "PgUp", c: "fn" }), K("PageDown", { l: "PgDn", c: "fn" })],
+    [K("c", { l: "복사", combo: ["ctrl"], c: "fn" }), K("v", { l: "붙여넣기", combo: ["ctrl"], c: "fn" }), K("x", { l: "잘라내기", combo: ["ctrl"], c: "fn" }), K("z", { l: "되돌리기", combo: ["ctrl"], c: "fn" }), K("a", { l: "전체선택", combo: ["ctrl"], c: "fn" }), K("ContextMenu", { l: "메뉴", c: "fn" }), BS],
     bottom("abc", "abc"),
   ],
 };
 let layer = "abc";
 const mods = { shift: 0, ctrl: 0, alt: 0 }; // 0 꺼짐, 1 다음 키 한 번, 2 고정
-let winHeld = false; // PC에서 Win 키가 눌린 채인지
 const modTapAt = {};
-
+let winHeld = false; // PC에서 Win 키가 눌린 채인지
 let keyEls = [];
+
+function letterLabel(l, shift) {
+  if (isKo()) return shift ? KO_SHIFT[l] || KO[l] : KO[l];
+  return shift ? l.toUpperCase() : l;
+}
 function keyText(key) {
-  if (key.k === "Space") return "";
-  if (mods.shift && SHIFT[key.l]) return SHIFT[key.l];
-  if (mods.shift && key.k.length === 1 && /[a-z]/.test(key.l)) return key.l.toUpperCase();
+  if (key.letter) return letterLabel(key.l, mods.shift > 0);
+  if (key.k === "HanEng") return isKo() ? "한 → 영" : "영 → 한";
   return key.l;
 }
-// 수정키 상태·⇧ 글자만 그 자리에서 바꿉니다
+// 상태만 그 자리에서 바꿉니다 (다시 그리면 iPhone이 같은 자리에 가짜 클릭을 보냄)
 function refreshKbd() {
   for (const [b, key] of keyEls) {
-    if (b.firstChild && b.firstChild.nodeType === 3) b.firstChild.nodeValue = keyText(key);
+    if (key.spacer) continue;
+    b.textContent = keyText(key);
     if (key.k === "win") b.classList.toggle("on", winHeld);
     else if (key.mod) { b.classList.toggle("on", mods[key.k] === 1); b.classList.toggle("lock", mods[key.k] === 2); }
   }
@@ -360,18 +394,33 @@ function renderKbd() {
     const r = document.createElement("div");
     r.className = "krow";
     for (const key of row) {
-      const b = document.createElement("button");
-      b.className = "k " + (key.c || "") + (key.mod ? " mod" : "");
-      b.appendChild(document.createTextNode(keyText(key)));
-      if (KO[key.l]) { const s = document.createElement("small"); s.textContent = KO[key.l]; b.appendChild(s); }
-      if (key.mod) b.classList.toggle("on", mods[key.k] === 1), b.classList.toggle("lock", mods[key.k] === 2);
-      bindKey(b, key);
+      const b = document.createElement(key.spacer ? "div" : "button");
+      b.className = key.spacer ? "k spacer" : "k " + (key.c || "") + (key.mod ? " mod" : "");
+      if (key.spacer) b.style.flexGrow = key.g;
+      else bindKey(b, key);
       keyEls.push([b, key]);
       r.appendChild(b);
     }
     kb.appendChild(r);
   }
+  refreshKbd();
   setTimeout(layout, 0);
+}
+
+function activeMods(except) {
+  return Object.keys(mods).filter((m) => mods[m] && m !== except);
+}
+function afterKey() {
+  let changed = false;
+  for (const m of Object.keys(mods)) if (mods[m] === 1) { mods[m] = 0; changed = true; }
+  if (winHeld) { send({ t: "keyup", k: "Win" }); winHeld = false; changed = true; }
+  if (changed) refreshKbd();
+}
+function sendLetter(key, shift) {
+  const m = activeMods("shift");
+  if (shift) m.push("shift");
+  send({ t: "key", k: key.k, mods: m });
+  afterKey();
 }
 
 function pressKey(key) {
@@ -379,8 +428,8 @@ function pressKey(key) {
   if (key.k === "win") {
     // 실제 키보드처럼: 톡 = PC에서 Win을 누른 채로 (불 켜짐). 다음 키를 누르면 Win+그 키 후 Win을 뗌.
     // 다른 키 없이 한 번 더 톡 = Win을 뗌 → 시작 메뉴.
-    if (!winHeld) { send({ t: "keydown", k: "Win" }); winHeld = true; }
-    else { send({ t: "keyup", k: "Win" }); winHeld = false; }
+    send({ t: winHeld ? "keyup" : "keydown", k: "Win" });
+    winHeld = !winHeld;
     refreshKbd();
     return;
   }
@@ -393,40 +442,87 @@ function pressKey(key) {
     refreshKbd();
     return;
   }
-  const active = Object.keys(mods).filter((m) => mods[m]);
-  const all = [...new Set([...(key.combo || []), ...active])];
-  send({ t: "key", k: key.k, mods: all });
-  if (winHeld) { send({ t: "keyup", k: "Win" }); winHeld = false; refreshKbd(); }
-  if (active.some((m) => mods[m] === 1)) {
-    for (const m of active) if (mods[m] === 1) mods[m] = 0;
+  if (key.k === "HanEng") {
+    send({ t: "key", k: "HanEng", mods: [] });
+    // 바로 바꿔 보이고, PC가 실제 상태를 알려 주면 그 값으로 맞춥니다
+    if (imeKo == null) localKo = !localKo; else imeKo = !imeKo;
     refreshKbd();
+    return;
   }
+  if (key.text) {
+    // 기호·숫자는 글자 그대로 보냅니다 (Ctrl 등을 같이 누를 때만 키로)
+    const m = activeMods();
+    if (m.length) send({ t: "key", k: key.text, mods: m });
+    else send({ t: "text", s: key.text });
+    afterKey();
+    return;
+  }
+  send({ t: "key", k: key.k, mods: [...new Set([...(key.combo || []), ...activeMods()])] });
+  afterKey();
 }
 
-// 누르고 있으면 반복 (⌫, 방향키 등)
+// 꾹 눌렀을 때 위에 뜨는 고르기 창
+let pop = null;
+function altOptions(key) {
+  const l = key.l;
+  if (isKo()) return KO_SHIFT[l] ? [{ t: KO[l], shift: false }, { t: KO_SHIFT[l], shift: true }] : [];
+  return [{ t: l, shift: false }, { t: l.toUpperCase(), shift: true }];
+}
+function openPop(el, opts) {
+  const r = el.getBoundingClientRect();
+  const box = document.createElement("div");
+  box.className = "kpop";
+  const items = opts.map((o) => { const s = document.createElement("span"); s.textContent = o.t; box.appendChild(s); return s; });
+  document.body.appendChild(box);
+  const w = box.offsetWidth;
+  box.style.left = Math.max(4, Math.min(innerWidth - w - 4, r.left + r.width / 2 - w / 2)) + "px";
+  box.style.top = Math.max(4, r.top - box.offsetHeight - 6) + "px";
+  pop = { box, items, opts, sel: opts.length - 1 }; // 처음엔 바뀐 글자(대문자·쌍자음)가 골라져 있음
+  markPop();
+}
+function markPop() { pop.items.forEach((s, i) => s.classList.toggle("sel", i === pop.sel)); }
+function movePop(x) {
+  if (!pop) return;
+  let best = pop.sel, bd = 1e9;
+  pop.items.forEach((s, i) => { const r = s.getBoundingClientRect(); const d = Math.abs(x - (r.left + r.width / 2)); if (d < bd) { bd = d; best = i; } });
+  if (best !== pop.sel) { pop.sel = best; markPop(); }
+}
+function closePop() { const p = pop; pop = null; if (p) p.box.remove(); return p ? p.opts[p.sel] : null; }
+
 function bindKey(el, key) {
-  let t1 = 0, t2 = 0;
-  const stop = () => { clearTimeout(t1); clearInterval(t2); el.classList.remove("down"); };
+  let t1 = 0, t2 = 0, downAt = 0;
+  const clear = () => { clearTimeout(t1); clearInterval(t2); el.classList.remove("down"); };
   const start = (e) => {
     if (e.type === "mousedown" && fromTouch()) return; // 터치 뒤에 오는 가짜 마우스 이벤트
     e.preventDefault();
     el.classList.add("down");
-    pressKey(key);
-    if (!key.mod && !key.layer && !key.combo && key.k !== "HanEng" && key.k !== "win") {
-      t1 = setTimeout(() => { t2 = setInterval(() => pressKey(key), 70); }, 450);
+    downAt = performance.now();
+    if (key.letter) {
+      // 글자는 손을 뗄 때 보냅니다. 꾹 누르면 고르기 창.
+      t1 = setTimeout(() => { const o = altOptions(key); if (o.length > 1) openPop(el, o); }, 400);
+      return;
     }
+    pressKey(key);
+    if (key.repeat) t1 = setTimeout(() => { t2 = setInterval(() => pressKey(key), 70); }, 450);
   };
   const end = (e) => {
     if (e && e.type === "mouseup" && fromTouch()) return;
     if (e && e.cancelable) e.preventDefault();
-    stop();
+    const wasDown = el.classList.contains("down");
+    clear();
+    if (!key.letter || !wasDown) return;
+    if (pop) { const c = closePop(); if (c) sendLetter(key, c.shift); }
+    else sendLetter(key, mods.shift > 0);
   };
   el.addEventListener("touchstart", start, { passive: false });
+  el.addEventListener("touchmove", (e) => { if (pop) { e.preventDefault(); movePop(e.touches[0].clientX); } }, { passive: false });
   el.addEventListener("touchend", end, { passive: false });
-  el.addEventListener("touchcancel", stop);
+  el.addEventListener("touchcancel", () => { clear(); closePop(); });
   el.addEventListener("mousedown", start);
+  el.addEventListener("mousemove", (e) => { if (pop) movePop(e.clientX); });
   el.addEventListener("mouseup", end);
-  el.addEventListener("mouseleave", stop);
+  el.addEventListener("mouseleave", () => { if (!pop) clear(); });
+  void downAt;
 }
 renderKbd();
 showTab(store.get("rd.tab", "mouse"));
