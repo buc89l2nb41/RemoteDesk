@@ -20,6 +20,9 @@ html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font-
 #controls { flex:1; min-height:0; display:flex; flex-direction:column; gap:6px; padding:6px; overflow:hidden; }
 .tabs { display:flex; gap:6px; flex:none; }
 .tabs button { flex:1; height:36px; font-size:14px; }
+.tabs .enterTab { flex:1.2; background:#1d4ed8; font-weight:600; }
+.tabs .enterTab.down { background:#1e40af; }
+.k.w7 { flex-grow:7; }
 button, select { font:inherit; font-size:13px; color:var(--fg); background:var(--key); border:0; border-radius:8px; height:34px; padding:0 10px; flex:none; }
 button.on { background:var(--on); }
 #retry { background:var(--on); height:38px; }

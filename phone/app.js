@@ -329,9 +329,10 @@ const BS = K("Backspace", { l: "⌫", c: "fn w15", repeat: true });
 const bottom = (layerKey, layerLabel) => [
   K(layerKey, { l: layerLabel, layer: true, c: "fn w15" }),
   K("HanEng", { l: "한/영", c: "fn w15 hanEng" }),
-  K("Space", { l: "space", c: "fn w5", repeat: true }),
-  K("Enter", { l: "Enter", c: "fn w2 enter" }),
+  K("Space", { l: "space", c: "fn w7", repeat: true }),
 ];
+// Enter는 메신저 보내기 버튼처럼 키보드 밖(탭 줄 오른쪽)에 따로 있습니다 (⌫와 헷갈리지 않게)
+bindKey($("#enterBtn"), K("Enter"));
 const LAYERS = {
   abc: [
     TOP,
