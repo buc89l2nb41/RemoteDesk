@@ -73,3 +73,7 @@ button.on { background:var(--on); }
 .kpop { position:fixed; z-index:20; display:flex; gap:2px; padding:4px; background:#334155; border-radius:10px; box-shadow:0 4px 14px #0009; pointer-events:none; }
 .kpop span { min-width:40px; height:46px; display:flex; align-items:center; justify-content:center; font-size:22px; border-radius:8px; color:var(--fg); }
 .kpop span.sel { background:var(--on); }
+
+/* 위쪽 기능키 줄 (PC처럼) */
+.krow.top { max-height:36px; flex-grow:0.75; }
+.k.fk { font-size:11px; }

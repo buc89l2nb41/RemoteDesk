@@ -319,11 +319,14 @@ const K = (k, o = {}) => ({ k, l: o.l ?? k, ...o });
 const letters = (s) => [...s].map((c) => K(c, { letter: true }));
 const chars = (s) => [...s].map((c) => K(c, { text: c }));
 const SP = (g = 0.5) => K("", { spacer: true, g });
+// 위쪽 기능키: PC 키보드처럼 (맨 윗줄 Esc F1~F12, 방향키는 오른쪽에 ㅗ 모양)
+const fkey = (n) => K("F" + n, { c: "fn fk" });
 const TOP = [
-  K("Escape", { l: "Esc", c: "fn" }), K("Tab", { c: "fn" }),
-  K("ctrl", { l: "Ctrl", mod: true, c: "fn" }), K("alt", { l: "Alt", mod: true, c: "fn" }), K("win", { l: "Win", c: "fn" }),
-  K("fn", { l: "Fn", layer: true, c: "fn" }),
-  K("ArrowLeft", { l: "←" }), K("ArrowUp", { l: "↑" }), K("ArrowDown", { l: "↓" }), K("ArrowRight", { l: "→" }),
+  [K("Escape", { l: "Esc", c: "fn fk" }), SP(0.3), ...[1, 2, 3, 4].map(fkey), SP(0.2), ...[5, 6, 7, 8].map(fkey), SP(0.2), ...[9, 10, 11, 12].map(fkey)],
+  [K("Tab", { c: "fn" }), K("ctrl", { l: "Ctrl", mod: true, c: "fn" }), K("alt", { l: "Alt", mod: true, c: "fn" }), K("win", { l: "Win", c: "fn" }), K("PrintScreen", { l: "PrtSc", c: "fn" }),
+    SP(0.5), SP(1), K("ArrowUp", { l: "↑", repeat: true }), SP(1)],
+  [K("Delete", { l: "Del", c: "fn", repeat: true }), K("Home", { c: "fn" }), K("End", { c: "fn" }), K("PageUp", { l: "PgUp", c: "fn" }), K("PageDown", { l: "PgDn", c: "fn" }),
+    SP(0.5), K("ArrowLeft", { l: "←", repeat: true }), K("ArrowDown", { l: "↓", repeat: true }), K("ArrowRight", { l: "→", repeat: true })],
 ];
 const BS = K("Backspace", { l: "⌫", c: "fn w15", repeat: true });
 const bottom = (layerKey, layerLabel) => [
@@ -335,31 +338,24 @@ const bottom = (layerKey, layerLabel) => [
 bindKey($("#enterBtn"), K("Enter"));
 const LAYERS = {
   abc: [
-    TOP,
+    ...TOP,
     letters("qwertyuiop"),
     [SP(), ...letters("asdfghjkl"), SP()],
     [K("shift", { l: "⇧", mod: true, c: "w15" }), SP(0.25), ...letters("zxcvbnm"), SP(0.25), BS],
     bottom("num", "123"),
   ],
   num: [
-    TOP,
+    ...TOP,
     chars("1234567890"),
     chars('-/:;()₩&@"'),
     [K("sym", { l: "#+=", layer: true, c: "fn w15" }), SP(0.25), ...chars(".,?!'"), SP(0.25), BS],
     bottom("abc", "abc"),
   ],
   sym: [
-    TOP,
+    ...TOP,
     chars("[]{}#%^*+="),
     chars("_\\|~<>$€£•"),
     [K("num", { l: "123", layer: true, c: "fn w15" }), SP(0.25), ...chars(".,?!`"), SP(0.25), BS],
-    bottom("abc", "abc"),
-  ],
-  fn: [
-    TOP,
-    ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"].map((f) => K(f, { c: "fn" })),
-    [K("F11", { c: "fn" }), K("F12", { c: "fn" }), K("PrintScreen", { l: "PrtSc", c: "fn" }), K("Insert", { l: "Ins", c: "fn" }), K("Delete", { l: "Del", c: "fn", repeat: true }), K("Home", { c: "fn" }), K("End", { c: "fn" }), K("PageUp", { l: "PgUp", c: "fn" }), K("PageDown", { l: "PgDn", c: "fn" })],
-    [K("c", { l: "복사", combo: ["ctrl"], c: "fn" }), K("v", { l: "붙여넣기", combo: ["ctrl"], c: "fn" }), K("x", { l: "잘라내기", combo: ["ctrl"], c: "fn" }), K("z", { l: "되돌리기", combo: ["ctrl"], c: "fn" }), K("a", { l: "전체선택", combo: ["ctrl"], c: "fn" }), K("ContextMenu", { l: "메뉴", c: "fn" }), BS],
     bottom("abc", "abc"),
   ],
 };
@@ -393,7 +389,7 @@ function renderKbd() {
   keyEls = [];
   for (const row of LAYERS[layer]) {
     const r = document.createElement("div");
-    r.className = "krow";
+    r.className = TOP.includes(row) ? "krow top" : "krow"; // 기능키 줄은 조금 낮게
     for (const key of row) {
       const b = document.createElement(key.spacer ? "div" : "button");
       b.className = key.spacer ? "k spacer" : "k " + (key.c || "") + (key.mod ? " mod" : "");
