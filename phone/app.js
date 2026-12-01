@@ -335,7 +335,7 @@ const bottom = (layerKey, layerLabel) => [
   K("Space", { l: "space", c: "fn w7", repeat: true }),
 ];
 // Enter는 메신저 보내기 버튼처럼 키보드 밖(탭 줄 오른쪽)에 따로 있습니다 (⌫와 헷갈리지 않게)
-bindKey($("#enterBtn"), K("Enter"));
+bindKey($("#enterBtn"), K("Enter"), true);
 const LAYERS = {
   abc: [
     ...TOP,
@@ -486,40 +486,94 @@ function movePop(x) {
 }
 function closePop() { const p = pop; pop = null; if (p) p.box.remove(); return p ? p.opts[p.sel] : null; }
 
-function bindKey(el, key) {
-  let t1 = 0, t2 = 0, downAt = 0;
-  const clear = () => { clearTimeout(t1); clearInterval(t2); el.classList.remove("down"); };
+// 키 한 번 누름. 손가락마다 따로 만들어서, 여러 손가락이 겹쳐도 글자가 빠지지 않습니다.
+function keyPress(el, key) {
+  let t1 = 0, t2 = 0, myPop = false, done = false;
+  el._down = (el._down || 0) + 1;
+  el.classList.add("down");
+  if (key.letter) {
+    // 글자는 손을 뗄 때 보냅니다. 꾹 누르면 고르기 창.
+    t1 = setTimeout(() => { const o = altOptions(key); if (o.length > 1) { closePop(); openPop(el, o); myPop = true; } }, 400);
+  } else {
+    pressKey(key);
+    if (key.repeat) t1 = setTimeout(() => { t2 = setInterval(() => pressKey(key), 70); }, 450);
+  }
+  const clear = () => {
+    done = true;
+    clearTimeout(t1); clearInterval(t2);
+    el._down = Math.max(0, el._down - 1);
+    if (!el._down) el.classList.remove("down");
+  };
+  return {
+    move(x) { if (myPop && pop) movePop(x); },
+    end() {
+      if (done) return;
+      clear();
+      if (!key.letter) return;
+      if (myPop && pop) { const c = closePop(); if (c) sendLetter(key, c.shift); }
+      else sendLetter(key, mods.shift > 0);
+    },
+    cancel() { if (done) return; clear(); if (myPop) closePop(); },
+  };
+}
+
+// 키 사이 틈이나 빈칸을 눌러도 가장 가까운 키가 눌립니다 (아이폰 키보드처럼).
+function nearestKey(x, y) {
+  let best = null, bd = Infinity;
+  for (const [b, key] of keyEls) {
+    if (key.spacer) continue;
+    const r = b.getBoundingClientRect();
+    const dx = Math.max(r.left - x, 0, x - r.right), dy = Math.max(r.top - y, 0, y - r.bottom);
+    const d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = [b, key]; }
+  }
+  return bd <= 40 * 40 ? best : null;
+}
+{
+  const kb = $("#kbd"), presses = new Map(); // 손가락 번호 → 누름
+  kb.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      const hit = nearestKey(t.clientX, t.clientY);
+      presses.get(t.identifier)?.cancel();
+      if (hit) presses.set(t.identifier, keyPress(hit[0], hit[1]));
+    }
+  }, { passive: false });
+  kb.addEventListener("touchmove", (e) => {
+    e.preventDefault();
+    for (const t of e.changedTouches) presses.get(t.identifier)?.move(t.clientX);
+  }, { passive: false });
+  const fin = (how) => (e) => {
+    if (e.cancelable) e.preventDefault();
+    for (const t of e.changedTouches) { presses.get(t.identifier)?.[how](); presses.delete(t.identifier); }
+  };
+  kb.addEventListener("touchend", fin("end"), { passive: false });
+  kb.addEventListener("touchcancel", fin("cancel"), { passive: false });
+}
+
+// 마우스로 누를 때 (PC 브라우저에서 시험할 때). touch = true면 그 버튼 하나만의 터치도 받습니다 (Enter 버튼).
+function bindKey(el, key, touch) {
+  let cur = null;
   const start = (e) => {
     if (e.type === "mousedown" && fromTouch()) return; // 터치 뒤에 오는 가짜 마우스 이벤트
     e.preventDefault();
-    el.classList.add("down");
-    downAt = performance.now();
-    if (key.letter) {
-      // 글자는 손을 뗄 때 보냅니다. 꾹 누르면 고르기 창.
-      t1 = setTimeout(() => { const o = altOptions(key); if (o.length > 1) openPop(el, o); }, 400);
-      return;
-    }
-    pressKey(key);
-    if (key.repeat) t1 = setTimeout(() => { t2 = setInterval(() => pressKey(key), 70); }, 450);
+    cur?.cancel();
+    cur = keyPress(el, key);
   };
   const end = (e) => {
     if (e && e.type === "mouseup" && fromTouch()) return;
     if (e && e.cancelable) e.preventDefault();
-    const wasDown = el.classList.contains("down");
-    clear();
-    if (!key.letter || !wasDown) return;
-    if (pop) { const c = closePop(); if (c) sendLetter(key, c.shift); }
-    else sendLetter(key, mods.shift > 0);
+    cur?.end(); cur = null;
   };
-  el.addEventListener("touchstart", start, { passive: false });
-  el.addEventListener("touchmove", (e) => { if (pop) { e.preventDefault(); movePop(e.touches[0].clientX); } }, { passive: false });
-  el.addEventListener("touchend", end, { passive: false });
-  el.addEventListener("touchcancel", () => { clear(); closePop(); });
+  if (touch) {
+    el.addEventListener("touchstart", start, { passive: false });
+    el.addEventListener("touchend", end, { passive: false });
+    el.addEventListener("touchcancel", () => { cur?.cancel(); cur = null; });
+  }
   el.addEventListener("mousedown", start);
-  el.addEventListener("mousemove", (e) => { if (pop) movePop(e.clientX); });
+  el.addEventListener("mousemove", (e) => cur?.move(e.clientX));
   el.addEventListener("mouseup", end);
-  el.addEventListener("mouseleave", () => { if (!pop) clear(); });
-  void downAt;
+  el.addEventListener("mouseleave", () => { if (!pop) { cur?.cancel(); cur = null; } });
 }
 renderKbd();
 showTab(store.get("rd.tab", "mouse"));
