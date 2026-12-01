@@ -107,6 +107,30 @@ fn vk_of(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
     })
 }
 
+/// 앞에 있는 창이 쓰는 키보드 배치
+fn foreground_layout() -> HKL {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) }
+}
+
+/// 글자 하나를 키보드의 어느 키(+Shift)로 치는지. ASCII 기호·숫자만 (영문자는 한글 상태면
+/// 한글이 되므로 빼고), Shift만 같이 누르면 되는 것만 돌려줍니다.
+fn layout_key(unit: u16, hkl: HKL) -> Option<(VIRTUAL_KEY, bool)> {
+    if !(0x21..=0x7e).contains(&unit) {
+        return None;
+    }
+    let r = unsafe { VkKeyScanExW(unit, hkl) };
+    if r == -1 {
+        return None;
+    }
+    let vk = (r as u16) & 0xff;
+    let state = ((r as u16) >> 8) & 0xff;
+    if state & !1 != 0 || vk == 0 || (0x41..=0x5a).contains(&vk) {
+        return None;
+    }
+    Some((VIRTUAL_KEY(vk), state & 1 != 0))
+}
+
 /// 지금 PC에서 앞에 있는 창의 한글 입력 상태. true = 한글, false = 영어, None = 알 수 없음
 pub fn ime_korean() -> Option<bool> {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -190,6 +214,8 @@ pub fn handle(m: Msg) {
             }
         }
         Msg::Text { s } => {
+            let hkl = foreground_layout();
+            let mut committed = false;
             let mut v = Vec::new();
             for unit in s.chars().take(2000).collect::<String>().encode_utf16() {
                 if unit == '\n' as u16 {
@@ -197,6 +223,29 @@ pub fn handle(m: Msg) {
                     v.push(key(VK_RETURN, 0, KEYEVENTF_KEYUP));
                     continue;
                 }
+                // 키보드에 있는 기호·숫자는 진짜 키로 누릅니다 ('.' = 마침표 키, '?' = Shift+/).
+                // 글자 그대로 넣으면 한글 조합이 끝나지 않아, Chrome 같은 프로그램에서
+                // 다음 한글이 기호 앞에 써집니다. 진짜 키는 실제 키보드처럼 조합을 먼저 끝냅니다.
+                if let Some((vk, shift)) = layout_key(unit, hkl) {
+                    if shift {
+                        v.push(key(VK_SHIFT, 0, KEYBD_EVENT_FLAGS(0)));
+                    }
+                    v.push(key(vk, 0, KEYBD_EVENT_FLAGS(0)));
+                    v.push(key(vk, 0, KEYEVENTF_KEYUP));
+                    if shift {
+                        v.push(key(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+                    }
+                    continue;
+                }
+                // 키보드에 없는 기호(₩ € 등)는 글자 그대로 넣습니다. 한글 상태면 그 전에
+                // 한/영 키를 두 번 눌러 조합 중인 한글을 끝냅니다 (한글 상태는 그대로).
+                if !committed && ime_korean() == Some(true) {
+                    for _ in 0..2 {
+                        v.push(key(VK_HANGUL, 0, KEYBD_EVENT_FLAGS(0)));
+                        v.push(key(VK_HANGUL, 0, KEYEVENTF_KEYUP));
+                    }
+                }
+                committed = true;
                 v.push(key(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE));
                 v.push(key(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
             }
