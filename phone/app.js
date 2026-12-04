@@ -56,13 +56,17 @@ let curTab = "mouse";
 $("#tabMouse").onclick = () => showTab("mouse");
 $("#tabKbd").onclick = () => showTab("kbd");
 
-// 화면을 톡 치면 설정·확대 버튼이 3초 동안 보입니다 (유튜브처럼)
+// 화면을 톡 치면 설정·확대 버튼이 3초, 숫자는 10초 동안 보입니다 (숫자는 마우스를 움직이면서 볼 수 있게 더 오래)
 const overlay = $("#overlay");
-let overlayTimer = 0;
+let overlayTimer = 0, hudTimer = 0;
 function showOverlay(on) {
   clearTimeout(overlayTimer);
   overlay.classList.toggle("show", on);
-  if (on) overlayTimer = setTimeout(() => overlay.classList.remove("show"), 3000);
+  if (!on) return;
+  overlayTimer = setTimeout(() => overlay.classList.remove("show"), 3000);
+  clearTimeout(hudTimer);
+  $("#hud").classList.add("show");
+  hudTimer = setTimeout(() => $("#hud").classList.remove("show"), 10000);
 }
 const sheet = $("#sheet");
 $("#gear").onclick = () => { sheet.hidden = false; showOverlay(false); };
@@ -70,7 +74,7 @@ $("#sheetClose").onclick = () => { sheet.hidden = true; };
 sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.hidden = true; });
 
 // ---------- 연결 ----------
-let ws = null, gen = 0, stats = {}, rtt = null;
+let ws = null, gen = 0, stats = {}, rtt = null, recentFps = [];
 function showStatus(text, retry) { statusText.textContent = text; $("#retry").hidden = !retry; statusBox.classList.add("show"); }
 function hideStatus() { statusBox.classList.remove("show"); }
 function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
@@ -289,7 +293,7 @@ function connect() {
         layout();
       } else if (m.t === "ime") setIme(m.ko);
       else if (m.t === "cur") { cursor = m.x == null ? null : m; followCursor(); }
-      else if (m.t === "stats") stats = m;
+      else if (m.t === "stats") { stats = m; recentFps = [...recentFps, m.fps].slice(-5); drawHud(); }
       else if (m.t === "pong") rtt = performance.now() - m.n;
       return;
     }
@@ -779,11 +783,13 @@ renderKbd();
 showTab(store.get("rd.tab", "mouse"));
 
 // ---------- 숫자 표시 ----------
-setInterval(() => {
-  send({ t: "ping", n: performance.now() });
-  const shown = `${stats.fps ?? "-"}/${fSel.value}장/초`; // 화면이 바뀌어 실제로 보낸 장 / 설정한 장
+function drawHud() {
+  // 최근 5초 중 가장 많이 보낸 1초 / 설정한 장. PC 화면이 멈추면 보낼 것이 없어 0에 가까워지므로 방금 움직인 때의 값을 보여 줍니다.
+  const fps = recentFps.length ? Math.min(Math.max(...recentFps), +fSel.value) : "-";
+  const shown = `${fps}/${fSel.value}장/초`;
   $("#hud").textContent = `${codecNow} ${cv.width}x${cv.height} · ${shown} · ${stats.kbps ?? "-"}kbps · 왕복 ${rtt == null ? "-" : Math.round(rtt) + "ms"}`;
-}, 1000);
+}
+setInterval(() => { send({ t: "ping", n: performance.now() }); drawHud(); }, 1000);
 
 layout();
 connect();
