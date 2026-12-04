@@ -6,7 +6,8 @@ html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font-
 
 /* 위: PC 화면 */
 #screen { position:relative; flex:none; width:100%; aspect-ratio:var(--ar,16/9); max-height:52vh; background:#000; overflow:hidden; touch-action:none; }
-#v { position:absolute; left:0; top:0; }
+#v, #vg { position:absolute; left:0; top:0; }
+#vg[hidden] { display:none; }
 #overlay { position:absolute; inset:0; opacity:0; pointer-events:none; transition:opacity .2s; z-index:2; background:linear-gradient(#0007, transparent 30%, transparent 70%, #0007); }
 #overlay.show { opacity:1; pointer-events:auto; }
 #hud { position:absolute; top:6px; left:8px; font:10px ui-monospace,monospace; color:#cbd5e1; pointer-events:none; }

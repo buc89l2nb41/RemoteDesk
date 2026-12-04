@@ -17,7 +17,7 @@ const store = {
     }, 400);
   },
 };
-const cv = $("#v"), ctx = cv.getContext("2d"), screenEl = $("#screen");
+const cv = $("#v"), ctx = cv.getContext("2d"), vg = $("#vg"), screenEl = $("#screen");
 const statusBox = $("#status"), statusText = $("#statusText");
 
 // ---------- 설정 (이 휴대폰에만 저장) ----------
@@ -109,22 +109,94 @@ function nalus(d) {
   });
   return out;
 }
+// 그래픽 장치(WebGL)로 색을 계산해 #vg에 그립니다. 안 되면 null을 돌려주고, 아래 paintFrame이 CPU로 그립니다.
+let glr; // undefined = 아직, null = 안 됨
+vg.addEventListener("webglcontextlost", (e) => { e.preventDefault(); glr = null; });
+vg.addEventListener("webglcontextrestored", () => { glr = undefined; });
+function initGl() {
+  const gl = vg.getContext("webgl", { alpha: false, antialias: false, depth: false });
+  if (!gl) return null;
+  const pr = gl.createProgram();
+  for (const [type, src] of [
+    [gl.VERTEX_SHADER, "attribute vec2 p; varying vec2 t; void main() { t = vec2(p.x + 1.0, 1.0 - p.y) * 0.5; gl_Position = vec4(p, 0.0, 1.0); }"],
+    [gl.FRAGMENT_SHADER, `precision highp float; varying vec2 t; uniform sampler2D y, u, v; uniform vec2 s; uniform bool nv12, full;
+      void main() {
+        float l = texture2D(y, vec2(t.x * s.x, t.y)).r; vec2 c = vec2(t.x * s.y, t.y);
+        vec2 q = (nv12 ? texture2D(u, c).ra : vec2(texture2D(u, c).r, texture2D(v, c).r)) - 128.0 / 255.0;
+        if (!full) { l = (l - 16.0 / 255.0) * 255.0 / 219.0; q *= 255.0 / 224.0; }
+        gl_FragColor = vec4(l + 1.5748 * q.y, l - 0.1873 * q.x - 0.4681 * q.y, l + 1.8556 * q.x, 1.0);
+      }`],
+  ]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh); gl.attachShader(pr, sh);
+  }
+  gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return null;
+  gl.useProgram(pr);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const at = gl.getAttribLocation(pr, "p");
+  gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  const loc = (n) => gl.getUniformLocation(pr, n);
+  ["y", "u", "v"].forEach((n, i) => {
+    gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    for (const [k, v] of [["MIN_FILTER", "LINEAR"], ["MAG_FILTER", "LINEAR"], ["WRAP_S", "CLAMP_TO_EDGE"], ["WRAP_T", "CLAMP_TO_EDGE"]]) gl.texParameteri(gl.TEXTURE_2D, gl["TEXTURE_" + k], gl[v]);
+    gl.uniform1i(loc(n), i);
+  });
+  return { gl, s: loc("s"), nv12: loc("nv12"), full: loc("full"), checked: false };
+}
+function paintGl(buf, planes, w, h, nv12) {
+  if (glr === undefined) { try { glr = initGl(); } catch { glr = null; } if (!glr) logPc("WebGL 안 됨 → CPU로 그림"); }
+  if (!glr) return false;
+  const { gl } = glr;
+  if (gl.isContextLost()) return false;
+  if (vg.width !== w || vg.height !== h) { vg.width = w; vg.height = h; }
+  gl.viewport(0, 0, w, h);
+  planes.forEach(({ offset, stride }, i) => {
+    const rows = i ? h >> 1 : h, two = i && nv12, f = two ? gl.LUMINANCE_ALPHA : gl.LUMINANCE;
+    gl.activeTexture(gl.TEXTURE0 + i);
+    gl.texImage2D(gl.TEXTURE_2D, 0, f, two ? stride >> 1 : stride, rows, 0, f, gl.UNSIGNED_BYTE, buf.subarray(offset, offset + stride * rows));
+  });
+  gl.uniform2f(glr.s, w / planes[0].stride, (nv12 ? w : w / 2) / planes[1].stride);
+  gl.uniform1i(glr.nv12, nv12 ? 1 : 0); gl.uniform1i(glr.full, fullRange ? 1 : 0);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  if (!glr.checked) {
+    // 첫 장만: 가운데 몇 줄을 읽어 원래 밝기와 맞는지 봅니다. 다르면 CPU로.
+    const px = new Uint8Array(w * 8 * 4), top = h / 2 - 4; let a = 0, b = 0;
+    gl.readPixels(0, h - top - 8, w, 8, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    for (let y = 0; y < 8; y++) for (let x = 0; x < w; x++) {
+      const k = ((7 - y) * w + x) * 4, l = buf[planes[0].offset + (top + y) * planes[0].stride + x];
+      a += 0.2126 * px[k] + 0.7152 * px[k + 1] + 0.0722 * px[k + 2];
+      b += fullRange ? l : (l - 16) * 1.164;
+    }
+    const err = gl.getError(), off = Math.abs(a - b) / (w * 8);
+    logPc(`WebGL 확인: 밝기 차이 ${off.toFixed(1)}, 오류 ${err}`);
+    if (err || off > 12) { glr = null; return false; }
+    glr.checked = true;
+  }
+  vg.hidden = false;
+  return true;
+}
+
 // 풀린 영상을 화면에 옮기기: 화소를 꺼내 색을 직접 계산합니다.
 // (ctx.drawImage(영상)은 iOS 16에서 까맣게 나옵니다. 밝기 범위도 맞지 않습니다.)
-let yuvImg = null, fullRange = false;
+let yuvImg = null, fullRange = false, copyMs = 0;
 async function paintFrame(f, isLatest) {
   const buf = new Uint8Array(f.allocationSize());
   const { width: w, height: h } = f.visibleRect, nv12 = f.format === "NV12";
   if (!nv12 && f.format !== "I420") throw new Error("모르는 형식 " + f.format);
-  const [Y, U, V] = await f.copyTo(buf);
+  const t = performance.now(), planes = await f.copyTo(buf), [Y, U, V] = planes;
+  copyMs = performance.now() - t;
   if (!isLatest() || cv.width !== w || cv.height !== h) return buf;
-  if (!yuvImg || yuvImg.width !== w || yuvImg.height !== h) yuvImg = ctx.createImageData(w, h);
   // 밝기가 16~235(제한)인지 0~255(전체)인지 화소로 알아봅니다: 제한이면 아주 밝거나 어두운 값이 거의 없습니다.
   if (!fullRange) {
     let out = 0, all = 0;
     for (let i = 0; i < w * h; i += 499, all++) { const v = buf[Y.offset + i]; if (v < 8 || v > 245) out++; }
     fullRange = out > all * 0.02;
   }
+  if (paintGl(buf, planes, w, h, nv12)) return buf;
+  if (!yuvImg || yuvImg.width !== w || yuvImg.height !== h) yuvImg = ctx.createImageData(w, h);
   const [k0, kl, rv, gu, gv, bu] = fullRange ? [0, 256, 403, 48, 120, 475] : [16, 298, 459, 55, 136, 541]; // BT.709 x 256
   const o = yuvImg.data, step = nv12 ? 2 : 1;
   for (let y = 0, i = 0; y < h; y++) {
@@ -139,6 +211,7 @@ async function paintFrame(f, isLatest) {
     }
   }
   ctx.putImageData(yuvImg, 0, 0);
+  vg.hidden = true;
   return buf;
 }
 function drawH264(d, g) {
@@ -163,7 +236,7 @@ function drawH264(d, g) {
               if (n === 1 || n === 2 || n === 10) { // 까만 화면인지 나중에 알 수 있게 몇 장만 기록
                 let sum = 0, c = 0;
                 for (let i = 0; i < cv.width * cv.height; i += 997) { sum += buf[i]; c++; }
-                logPc(`${n}번째 화면 ${info}, 밝기 ${Math.round(sum / c)} ${fullRange ? "전체" : "제한"} 범위, 그리기 ${Math.round(performance.now() - t)}ms`);
+                logPc(`${n}번째 화면 ${info}, 밝기 ${Math.round(sum / c)} ${fullRange ? "전체" : "제한"} 범위, 화소 꺼내기 ${Math.round(copyMs)}ms, 모두 ${Math.round(performance.now() - t)}ms`);
               }
               drawn(g, "H.264");
             } catch (e) { h264Failed(g, "그리기: " + e); } finally { f.close(); }
@@ -225,7 +298,7 @@ function connect() {
     if (d[0] !== 0xff) { drawH264(d, g); return; }
     try {
       const bmp = await createImageBitmap(new Blob([e.data], { type: "image/jpeg" }));
-      if (g === gen) ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+      if (g === gen) { ctx.drawImage(bmp, 0, 0, cv.width, cv.height); vg.hidden = true; }
       bmp.close && bmp.close();
       drawn(g, "JPEG");
     } catch { if (g === gen) send({ t: "ack" }); }
@@ -250,10 +323,12 @@ function layout() {
   const maxX = Math.max(0, (w - b.W) / 2), maxY = Math.max(0, (h - b.H) / 2);
   view.x = w <= b.W ? 0 : Math.min(maxX, Math.max(-maxX, view.x));
   view.y = h <= b.H ? 0 : Math.min(maxY, Math.max(-maxY, view.y));
-  cv.style.width = w + "px";
-  cv.style.height = h + "px";
-  cv.style.left = (b.W - w) / 2 + view.x + "px";
-  cv.style.top = (b.H - h) / 2 + view.y + "px";
+  for (const { style } of [cv, vg]) {
+    style.width = w + "px";
+    style.height = h + "px";
+    style.left = (b.W - w) / 2 + view.x + "px";
+    style.top = (b.H - h) / 2 + view.y + "px";
+  }
 }
 window.addEventListener("resize", () => setTimeout(layout, 60));
 
