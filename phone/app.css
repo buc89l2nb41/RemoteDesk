@@ -63,9 +63,6 @@ button.on { background:var(--on); }
 #sheetBox { width:100%; max-width:520px; max-height:85vh; overflow-y:auto; background:var(--panel); border-radius:14px 14px 0 0; padding:12px 14px calc(env(safe-area-inset-bottom) + 14px); }
 .sheetHead { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-size:16px; }
 .opt { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 0; border-top:1px solid var(--line); font-size:15px; }
-.grp { margin:14px 0 4px; font-size:13px; color:var(--mut); display:flex; gap:8px; align-items:center; }
-.grp b { color:var(--fg); font-size:11px; border:1px solid var(--line); border-radius:8px; padding:1px 7px; }
-.grp b[hidden] { display:none; }
 .opt span { display:flex; flex-direction:column; gap:2px; }
 .opt small { color:var(--mut); font-size:11px; line-height:1.4; }
 .opt select { min-width:92px; }
