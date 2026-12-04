@@ -19,7 +19,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 휴대폰이 다 그리지 못한 프레임이 이만큼 쌓이면 새 프레임을 만들지 않고 기다립니다.
-const MAX_IN_FLIGHT: i32 = 2;
+/// H.264는 한 장이 작아서 더 많이 (왕복이 느린 LTE에서도 설정한 장수를 지키려고).
+const MAX_JPEG: i32 = 2;
+const MAX_H264: i32 = 4;
 
 /// 휴대폰에서 바로 바꿀 수 있는 화질
 pub struct Quality {
@@ -51,6 +53,8 @@ pub struct Session {
 #[derive(Default)]
 struct Counters {
     frames: AtomicU64,
+    /// 그중 화면이 실제로 바뀐 장 (같은 화면을 다시 보낸 것은 빼고). 장/초 표시에 씁니다.
+    fresh: AtomicU64,
     bytes: AtomicU64,
     encode_us: AtomicU64,
     convert_us: AtomicU64,
@@ -127,7 +131,7 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
     {
         let (stop, counters, app, out_tx) = (stop.clone(), counters.clone(), app.clone(), out_tx.clone());
         tokio::spawn(async move {
-            let mut last = (0u64, 0u64, 0u64, 0u64);
+            let mut last = (0u64, 0u64, 0u64, 0u64, 0u64);
             while !stop.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let now = (
@@ -135,11 +139,12 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
                     counters.bytes.load(Ordering::Relaxed),
                     counters.encode_us.load(Ordering::Relaxed),
                     counters.convert_us.load(Ordering::Relaxed),
+                    counters.fresh.load(Ordering::Relaxed),
                 );
                 let f = now.0 - last.0;
                 let per = |us: u64| if f > 0 { us as f64 / f as f64 / 1000.0 } else { 0.0 };
                 let s = crate::Stats {
-                    fps: f,
+                    fps: now.4 - last.4,
                     kbps: (now.1 - last.1) * 8 / 1000,
                     encode_ms: per(now.2 - last.2),
                     convert_ms: per(now.3 - last.3),
@@ -251,8 +256,9 @@ fn stream_loop(
         }
         // 영상을 푸는 쪽이 마지막 장을 붙들고 다음 장을 기다릴 수 있어서, 답이 없으면 같은 화면을 두 번까지 더 보냅니다 (아주 작음).
         let waiting = in_flight.load(Ordering::SeqCst);
+        let max = if h264 { MAX_H264 } else { MAX_JPEG };
         let nudge = h264 && waiting > 0 && nudges < 2 && last_sent.elapsed() > Duration::from_millis(150);
-        if waiting >= MAX_IN_FLIGHT && !nudge {
+        if waiting >= max && !nudge {
             // 휴대폰이 5초 넘게 답이 없으면 (화면 꺼짐 등) 다시 시작합니다.
             if last_sent.elapsed() > Duration::from_secs(5) {
                 in_flight.store(0, Ordering::SeqCst);
@@ -312,8 +318,12 @@ fn stream_loop(
             None => encode::jpeg(&scaled, w, h, q as u8)?,
         };
         let t2 = Instant::now();
-        nudges = if dirty && waiting < MAX_IN_FLIGHT { 0 } else { nudges + 1 };
-        last_sent = t0;
+        nudges = if dirty && waiting < max { 0 } else { nudges + 1 };
+        // 조금 늦게 보냈어도 다음 장은 제때 보내서, 설정한 장수를 지킵니다.
+        last_sent = if last_sent.elapsed() < interval * 2 { last_sent + interval } else { t0 };
+        if dirty {
+            counters.fresh.fetch_add(1, Ordering::Relaxed);
+        }
         dirty = false;
         counters.convert_us.fetch_add((t1 - t0).as_micros() as u64, Ordering::Relaxed);
         counters.encode_us.fetch_add((t2 - t1).as_micros() as u64, Ordering::Relaxed);

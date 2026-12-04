@@ -70,7 +70,7 @@ $("#sheetClose").onclick = () => { sheet.hidden = true; };
 sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.hidden = true; });
 
 // ---------- 연결 ----------
-let ws = null, gen = 0, stats = {}, rtt = null, frames = 0;
+let ws = null, gen = 0, stats = {}, rtt = null;
 function showStatus(text, retry) { statusText.textContent = text; $("#retry").hidden = !retry; statusBox.classList.add("show"); }
 function hideStatus() { statusBox.classList.remove("show"); }
 function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
@@ -263,7 +263,6 @@ function drawH264(d, g) {
 // 한 장을 다 그렸을 때
 function drawn(g, codec) {
   if (g !== gen) return;
-  frames++;
   if (codecNow !== codec) { codecNow = codec; $("#codecNow").textContent = ` 지금: ${codec}`; }
   if (statusBox.classList.contains("show")) hideStatus();
   send({ t: "ack" }); // 다음 장 보내도 됨
@@ -780,12 +779,10 @@ renderKbd();
 showTab(store.get("rd.tab", "mouse"));
 
 // ---------- 숫자 표시 ----------
-let lastFrames = 0;
 setInterval(() => {
   send({ t: "ping", n: performance.now() });
-  const shown = frames - lastFrames;
-  lastFrames = frames;
-  $("#hud").textContent = `${codecNow} ${cv.width}x${cv.height} · ${shown}장/초 · ${stats.kbps ?? "-"}kbps · 왕복 ${rtt == null ? "-" : Math.round(rtt) + "ms"}`;
+  const shown = stats.fps == null ? "-" : stats.fps ? `${stats.fps}장/초` : "화면 그대로"; // 화면이 바뀐 장만 셉니다
+  $("#hud").textContent = `${codecNow} ${cv.width}x${cv.height} · ${shown} · ${stats.kbps ?? "-"}kbps · 왕복 ${rtt == null ? "-" : Math.round(rtt) + "ms"}`;
 }, 1000);
 
 layout();
