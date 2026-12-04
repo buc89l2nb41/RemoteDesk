@@ -48,26 +48,35 @@
 <div id="sheet" hidden>
   <div id="sheetBox">
     <div class="sheetHead"><b>설정</b><button id="sheetClose">닫기</button></div>
+    <h3 class="grp">화면 (공통)</h3>
+    <label class="opt"><span>보내는 방식<small>H.264는 바뀐 부분만 영상으로 보내 데이터가 훨씬 적습니다. 화면이 이상하면 JPEG로 바꾸세요.</small></span>
+      <select id="codec">
+        <option value="h264">H.264</option><option value="jpeg">JPEG</option>
+      </select></label>
     <label class="opt"><span>화면 크기<small>세로 화소 수. 클수록 작은 글자까지 보이지만 데이터를 많이 씁니다. PC 화면보다 크게는 안 됩니다.</small></span>
       <select id="res">
         <option value="1440">1440p</option><option value="1080">1080p</option><option value="900">900p</option>
         <option value="720">720p</option><option value="540">540p</option><option value="480">480p</option>
         <option value="360">360p</option><option value="240">240p</option><option value="144">144p</option>
       </select></label>
-    <label class="opt"><span>선명도<small>같은 크기의 화면을 얼마나 덜 뭉개서 보낼지. 높으면 글자가 깨끗하고, 낮으면 데이터가 적습니다.</small></span>
-      <select id="jq">
-        <option value="90">90%</option><option value="80">80%</option><option value="70">70%</option>
-        <option value="60">60%</option><option value="50">50%</option><option value="40">40%</option><option value="30">30%</option>
-      </select></label>
     <label class="opt"><span>초당 장수<small>1초에 보내는 최대 화면 수. 화면이 그대로면 보내지 않습니다.</small></span>
       <select id="fps">
         <option value="5">5장</option><option value="10">10장</option><option value="15">15장</option>
         <option value="20">20장</option><option value="30">30장</option>
       </select></label>
-    <label class="opt"><span>보내는 방식<small>H.264는 바뀐 부분만 영상으로 보내 데이터가 훨씬 적습니다. 화면이 이상하면 JPEG로 바꾸세요.<b id="codecNow"></b></small></span>
-      <select id="codec">
-        <option value="h264">H.264</option><option value="jpeg">JPEG</option>
+    <h3 class="grp">H.264 설정<b id="nowH264" hidden>지금 쓰는 중</b></h3>
+    <label class="opt"><span>선명도<small>H.264로 보낼 때만 쓰입니다. 높으면 글자가 깨끗하고, 낮으면 데이터가 적습니다.</small></span>
+      <select id="hq">
+        <option value="90">90%</option><option value="80">80%</option><option value="70">70%</option>
+        <option value="60">60%</option><option value="50">50%</option><option value="40">40%</option><option value="30">30%</option>
       </select></label>
+    <h3 class="grp">JPEG 설정<b id="nowJpeg" hidden>지금 쓰는 중</b></h3>
+    <label class="opt"><span>선명도<small>JPEG로 보낼 때만 쓰입니다. 매번 화면 전체를 보내므로, 낮추면 데이터가 많이 줄어듭니다.</small></span>
+      <select id="jq">
+        <option value="90">90%</option><option value="80">80%</option><option value="70">70%</option>
+        <option value="60">60%</option><option value="50">50%</option><option value="40">40%</option><option value="30">30%</option>
+      </select></label>
+    <h3 class="grp">마우스·확대</h3>
     <label class="opt"><span>마우스 속도<small>터치패드에서 손가락을 움직인 만큼 커서가 움직이는 정도.</small></span>
       <select id="speed">
         <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>

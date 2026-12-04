@@ -21,19 +21,21 @@ const cv = $("#v"), ctx = cv.getContext("2d"), vg = $("#vg"), screenEl = $("#scr
 const statusBox = $("#status"), statusText = $("#statusText");
 
 // ---------- 설정 (이 휴대폰에만 저장) ----------
-const rSel = $("#res"), jSel = $("#jq"), fSel = $("#fps"), spSel = $("#speed");
+const rSel = $("#res"), jSel = $("#jq"), hSel = $("#hq"), fSel = $("#fps"), spSel = $("#speed");
 rSel.value = store.get("rd.res", "720");
 jSel.value = store.get("rd.jq", "60");
+hSel.value = store.get("rd.hq", jSel.value); // 선명도는 보내는 방식마다 따로
 fSel.value = store.get("rd.fps", "20");
 spSel.value = store.get("rd.speed2", "5");
 const mouseGain = () => Number(spSel.value) * 0.4; // 마우스 5 = 2배
 let tapClick = store.get("rd.tapClick", "0") === "1";
 $("#tapClick").checked = tapClick;
 function qualityMsg() {
-  return { t: "quality", max_h: Number(rSel.value), q: Number(jSel.value), fps: Number(fSel.value) };
+  return { t: "quality", max_h: Number(rSel.value), q: Number((useH264() ? hSel : jSel).value), fps: Number(fSel.value) };
 }
 rSel.onchange = () => { store.set("rd.res", rSel.value); send(qualityMsg()); };
 jSel.onchange = () => { store.set("rd.jq", jSel.value); send(qualityMsg()); };
+hSel.onchange = () => { store.set("rd.hq", hSel.value); send(qualityMsg()); };
 fSel.onchange = () => { store.set("rd.fps", fSel.value); send(qualityMsg()); };
 spSel.onchange = () => store.set("rd.speed2", spSel.value);
 $("#tapClick").onchange = () => { tapClick = $("#tapClick").checked; store.set("rd.tapClick", tapClick ? "1" : "0"); };
@@ -267,7 +269,13 @@ function drawH264(d, g) {
 // 한 장을 다 그렸을 때
 function drawn(g, codec) {
   if (g !== gen) return;
-  if (codecNow !== codec) { codecNow = codec; $("#codecNow").textContent = ` 지금: ${codec}`; }
+  if (codecNow !== codec) {
+    codecNow = codec;
+    $("#nowH264").hidden = codec !== "H.264";
+    $("#nowJpeg").hidden = codec !== "JPEG";
+  }
+  // PC가 H.264를 못 만들어 JPEG로 보낼 때: JPEG 선명도를 쓰게 합니다
+  if (codec === "JPEG" && useH264()) { h264Fails = 2; send(qualityMsg()); }
   if (statusBox.classList.contains("show")) hideStatus();
   send({ t: "ack" }); // 다음 장 보내도 됨
 }
