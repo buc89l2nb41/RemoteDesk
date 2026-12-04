@@ -77,7 +77,7 @@ function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
 
 // ---------- H.264 풀기 ----------
 // 한 장도 못 그리면 다음 방법으로: 0 = Annex B 형식 (iOS 16은 이것만 됨), 1 = avcC 형식, 2 = JPEG
-let h264Fails = 0, decOut = 0, midFails = [], dec = null, decTs = 0, decWatch = 0, codecNow = "";
+let h264Fails = 0, decOut = 0, painted = 0, midFails = [], dec = null, decTs = 0, decWatch = 0, codecNow = "";
 const useH264 = () => "VideoDecoder" in window && cSel.value === "h264" && h264Fails < 2;
 const logPc = (s) => send({ t: "log", s });
 function closeDec() {
@@ -109,42 +109,37 @@ function nalus(d) {
   });
   return out;
 }
-// 풀린 영상을 화면에 옮기기. 브라우저가 그려 주지 않으면 (첫 장으로 확인) 색을 직접 계산해 그립니다.
-let ownDraw = false;
-async function readFrame(f) {
+// 풀린 영상을 화면에 옮기기: 화소를 꺼내 색을 직접 계산합니다.
+// (ctx.drawImage(영상)은 iOS 16에서 까맣게 나옵니다. 밝기 범위도 맞지 않습니다.)
+let yuvImg = null, fullRange = false;
+async function paintFrame(f, isLatest) {
   const buf = new Uint8Array(f.allocationSize());
-  const planes = await f.copyTo(buf);
-  return { buf, planes, w: f.visibleRect.width, h: f.visibleRect.height, nv12: f.format === "NV12" };
-}
-function paintYuv({ buf, planes, w, h, nv12 }) {
-  const img = ctx.createImageData(w, h), o = img.data;
-  const [Y, U, V] = planes, step = nv12 ? 2 : 1;
+  const { width: w, height: h } = f.visibleRect, nv12 = f.format === "NV12";
+  if (!nv12 && f.format !== "I420") throw new Error("모르는 형식 " + f.format);
+  const [Y, U, V] = await f.copyTo(buf);
+  if (!isLatest() || cv.width !== w || cv.height !== h) return buf;
+  if (!yuvImg || yuvImg.width !== w || yuvImg.height !== h) yuvImg = ctx.createImageData(w, h);
+  // 밝기가 16~235(제한)인지 0~255(전체)인지 화소로 알아봅니다: 제한이면 아주 밝거나 어두운 값이 거의 없습니다.
+  if (!fullRange) {
+    let out = 0, all = 0;
+    for (let i = 0; i < w * h; i += 499, all++) { const v = buf[Y.offset + i]; if (v < 8 || v > 245) out++; }
+    fullRange = out > all * 0.02;
+  }
+  const [k0, kl, rv, gu, gv, bu] = fullRange ? [0, 256, 403, 48, 120, 475] : [16, 298, 459, 55, 136, 541]; // BT.709 x 256
+  const o = yuvImg.data, step = nv12 ? 2 : 1;
   for (let y = 0, i = 0; y < h; y++) {
-    const yo = Y.offset + y * Y.stride, uo = U.offset + (y >> 1) * U.stride, vo = nv12 ? uo + 1 : V.offset + (y >> 1) * V.stride;
-    for (let x = 0; x < w; x++, i += 4) {
-      const c = (x >> 1) * step, l = 1.164 * (buf[yo + x] - 16), u = buf[uo + c] - 128, v = buf[vo + c] - 128;
-      o[i] = l + 1.793 * v; o[i + 1] = l - 0.213 * u - 0.533 * v; o[i + 2] = l + 2.112 * u; o[i + 3] = 255;
+    let yo = Y.offset + y * Y.stride, uo = U.offset + (y >> 1) * U.stride, vo = nv12 ? uo + 1 : V.offset + (y >> 1) * V.stride;
+    for (let x = 0; x < w; x += 2, uo += step, vo += step) {
+      const u = buf[uo] - 128, v = buf[vo] - 128;
+      const r = rv * v + 128, g = 128 - gu * u - gv * v, b = bu * u + 128;
+      for (let k = 0; k < 2; k++, i += 4) {
+        const l = kl * (buf[yo++] - k0);
+        o[i] = (l + r) >> 8; o[i + 1] = (l + g) >> 8; o[i + 2] = (l + b) >> 8; o[i + 3] = 255;
+      }
     }
   }
-  if (cv.width === w && cv.height === h) ctx.putImageData(img, 0, 0);
-}
-// 밝기 평균과 퍼짐 (그림이 비었는지 알아보기)
-function spread(n, at) {
-  let a = 0, b = 0;
-  for (let i = 0; i < n; i++) { const v = at(i); a += v; b += v * v; }
-  a /= n;
-  return [Math.round(a), Math.round(Math.sqrt(Math.max(0, b / n - a * a)))];
-}
-async function checkDraw(f, g) {
-  try {
-    const px = ctx.getImageData(0, 0, cv.width, cv.height).data, n = Math.floor(px.length / 4 / 97);
-    const shown = spread(n, (i) => { const k = i * 97 * 4; return 0.213 * px[k] + 0.715 * px[k + 1] + 0.072 * px[k + 2]; });
-    const r = await readFrame(f), y = r.planes[0];
-    const real = spread(Math.floor(r.w * r.h / 97), (i) => { const k = i * 97; return 1.164 * (r.buf[y.offset + Math.floor(k / r.w) * y.stride + k % r.w] - 16); });
-    const bad = Math.abs(shown[0] - real[0]) > 25 || Math.abs(shown[1] - real[1]) > 25;
-    logPc(`그림 확인: 푼 영상 밝기 ${real}, 화면 밝기 ${shown} → ${bad ? "직접 그림" : "정상"}`);
-    if (bad && g === gen) { ownDraw = true; paintYuv(r); }
-  } catch (e) { logPc("그림 확인 실패: " + e); } finally { f.close(); }
+  ctx.putImageData(yuvImg, 0, 0);
+  return buf;
 }
 function drawH264(d, g) {
   try {
@@ -157,18 +152,18 @@ function drawH264(d, g) {
       if (avcc) cfg.description = new Uint8Array([1, sps[1], sps[2], sps[3], 255, 225, sps.length >> 8, sps.length & 255, ...sps, 1, pps.length >> 8, pps.length & 255, ...pps]);
       if (!dec) {
         logPc(`H.264 시작 ${codec} 방법 ${h264Fails} | ${navigator.userAgent}`);
-        decOut = 0;
+        decOut = painted = 0; fullRange = false;
         dec = new VideoDecoder({
           output: async (f) => {
             try {
               if (g !== gen) return;
               clearTimeout(decWatch); decWatch = 0;
-              const first = !decOut++;
-              if (first) logPc(`첫 화면 ${f.format} ${f.displayWidth}x${f.displayHeight}`);
-              if (ownDraw) paintYuv(await readFrame(f));
-              else {
-                ctx.drawImage(f, 0, 0, cv.width, cv.height);
-                if (first) checkDraw(f.clone(), g);
+              const n = ++decOut, t = performance.now(), info = `${f.format} ${f.displayWidth}x${f.displayHeight}`;
+              const buf = await paintFrame(f, () => g === gen && n > painted && (painted = n));
+              if (n === 1 || n === 2 || n === 10) { // 까만 화면인지 나중에 알 수 있게 몇 장만 기록
+                let sum = 0, c = 0;
+                for (let i = 0; i < cv.width * cv.height; i += 997) { sum += buf[i]; c++; }
+                logPc(`${n}번째 화면 ${info}, 밝기 ${Math.round(sum / c)} ${fullRange ? "전체" : "제한"} 범위, 그리기 ${Math.round(performance.now() - t)}ms`);
               }
               drawn(g, "H.264");
             } catch (e) { h264Failed(g, "그리기: " + e); } finally { f.close(); }
