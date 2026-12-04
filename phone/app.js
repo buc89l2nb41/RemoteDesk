@@ -781,7 +781,7 @@ showTab(store.get("rd.tab", "mouse"));
 // ---------- 숫자 표시 ----------
 setInterval(() => {
   send({ t: "ping", n: performance.now() });
-  const shown = stats.fps == null ? "-" : stats.fps ? `${stats.fps}장/초` : "화면 그대로"; // 화면이 바뀐 장만 셉니다
+  const shown = `${stats.fps ?? "-"}/${fSel.value}장/초`; // 화면이 바뀌어 실제로 보낸 장 / 설정한 장
   $("#hud").textContent = `${codecNow} ${cv.width}x${cv.height} · ${shown} · ${stats.kbps ?? "-"}kbps · 왕복 ${rtt == null ? "-" : Math.round(rtt) + "ms"}`;
 }, 1000);
 
