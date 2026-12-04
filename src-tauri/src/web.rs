@@ -18,7 +18,15 @@ const APP_CSS: &str = include_str!("../../phone/app.css");
 #[derive(Clone)]
 pub struct Ctx {
     pub app: Arc<App>,
-    pub host: String, // "100.x.y.z:port"
+    pub host: String,        // "100.x.y.z:port"
+    pub dns: Option<String>, // "내PC.xxx.ts.net:port" (https용)
+    pub tls: crate::tls::Shared,
+}
+
+impl Ctx {
+    fn is_me(&self, host: &str) -> bool {
+        host == self.host || Some(host) == self.dns.as_deref()
+    }
 }
 
 fn page(title: &str, body: &str) -> Html<String> {
@@ -37,7 +45,7 @@ fn esc(s: &str) -> String {
 async fn guard(State(ctx): State<Ctx>, ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
     // 다른 이름으로 들어오는 요청(DNS rebinding)은 받지 않습니다.
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).map(String::from).or_else(|| req.uri().authority().map(|a| a.to_string()));
-    let host_ok = host.as_deref() == Some(ctx.host.as_str());
+    let host_ok = host.as_deref().is_some_and(|h| ctx.is_me(h));
     if !host_ok {
         return (StatusCode::FORBIDDEN, "wrong host").into_response();
     }
@@ -110,6 +118,8 @@ struct WsQ {
     fps: u32,
     #[serde(default = "d_q")]
     q: u32,
+    #[serde(default)]
+    codec: String, // "h264" 또는 "jpeg"
 }
 fn d_h() -> u32 {
     720
@@ -132,17 +142,32 @@ async fn ws(
     let origin_ok = headers
         .get(header::ORIGIN)
         .and_then(|o| o.to_str().ok())
-        .map(|o| o.split_once("://").map(|(_, h)| h) == Some(ctx.host.as_str()))
-        .unwrap_or(false);
+        .and_then(|o| o.split_once("://"))
+        .is_some_and(|(_, h)| ctx.is_me(h));
     if !origin_ok {
         crate::log(&format!("  WebSocket 거절: Origin {:?}", headers.get(header::ORIGIN)));
         return (StatusCode::FORBIDDEN, "bad origin").into_response();
     }
     let p = crate::stream::Quality::new(q.max_h, q.q, q.fps);
-    crate::log(&format!("  WebSocket 시작: {} ({}p, 품질 {}, {}fps)", peer.name, q.max_h, q.q, q.fps));
+    let h264 = q.codec == "h264";
+    crate::log(&format!(
+        "  WebSocket 시작: {} ({}, {}p, 품질 {}, {}fps)",
+        peer.name,
+        if h264 { "H.264" } else { "JPEG" },
+        q.max_h,
+        q.q,
+        q.fps
+    ));
     let app = ctx.app.clone();
     let name = peer.name.clone();
-    up.on_upgrade(move |socket| crate::stream::run(app, socket, name, p))
+    up.on_upgrade(move |socket| crate::stream::run(app, socket, name, p, h264))
+}
+
+/// https 주소 (준비됐을 때만). http로 연 휴대폰이 H.264를 쓰려고 옮겨 갈 곳입니다.
+async fn https_url(State(ctx): State<Ctx>) -> Response {
+    let ready = ctx.tls.read().unwrap().is_some();
+    let url = ctx.dns.as_ref().filter(|_| ready).map(|d| format!("https://{d}/"));
+    axum::Json(serde_json::json!({ "url": url })).into_response()
 }
 
 async fn get_prefs(State(ctx): State<Ctx>, axum::Extension(peer): axum::Extension<crate::access::Peer>) -> Response {
@@ -177,6 +202,7 @@ pub fn router(ctx: Ctx) -> Router {
         .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }))
         .route("/pair", get(pair))
         .route("/ws", get(ws))
+        .route("/api/https", get(https_url))
         .route("/api/prefs", get(get_prefs).post(set_prefs))
         .layer(middleware::from_fn_with_state(ctx.clone(), guard))
         .with_state(ctx)

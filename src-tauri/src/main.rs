@@ -3,8 +3,10 @@
 mod access;
 mod capture;
 mod encode;
+mod h264;
 mod input;
 mod stream;
+mod tls;
 mod web;
 
 use access::Access;
@@ -142,14 +144,17 @@ async fn start_server(app: Arc<App>) -> Result<(), String> {
     let st = tokio::task::spawn_blocking(move || a.access.lock().unwrap().status()).await.map_err(|e| e.to_string())?;
     let ip = st.ip.clone().ok_or(st.error.clone().unwrap_or_else(|| "Tailscale 주소가 없습니다.".into()))?;
     let addr: SocketAddr = format!("{ip}:{}", app.port).parse().map_err(|e| format!("{e}"))?;
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("{addr} 를 열지 못했습니다: {e}"))?;
+    let tls = tls::Shared::default();
+    let cert = st.dns.clone().zip(LOG_PATH.get().and_then(|p| p.parent()).map(PathBuf::from));
+    let listener = tls::Dual::bind(addr, tls.clone(), cert).await.map_err(|e| format!("{addr} 를 열지 못했습니다: {e}"))?;
     let url = format!("http://{addr}/");
-    let ctx = web::Ctx { app: app.clone(), host: addr.to_string() };
+    let dns = st.dns.as_ref().map(|d| format!("{d}:{}", app.port));
+    let ctx = web::Ctx { app: app.clone(), host: addr.to_string(), dns, tls };
     let router = web::router(ctx).into_make_service_with_connect_info::<SocketAddr>();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let app2 = app.clone();
     tokio::spawn(async move {
-        let r = axum::serve(listener, router)
+        let r = axum::serve(axum::serve::ListenerExt::tap_io(listener, |_| {}), router)
             .with_graceful_shutdown(async {
                 let _ = rx.await;
             })

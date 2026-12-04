@@ -3,11 +3,12 @@
 //
 // PC → 휴대폰
 //   글자: {"t":"hello",...} {"t":"cur",x,y} {"t":"stats",...} {"t":"pong",...}
-//   바이너리: JPEG 한 장
+//   바이너리: H.264 한 장 (00 00 00 01로 시작) 또는 JPEG 한 장 (FF D8로 시작)
 // 휴대폰 → PC
 //   글자(JSON): input::Msg (rel/move/down/up/wheel/key/text/ping/ack/quality)
 use crate::capture::{Capturer, Next};
 use crate::encode::{self, out_size};
+use crate::h264::H264;
 use crate::input;
 use crate::App;
 use anyhow::Result;
@@ -60,7 +61,7 @@ enum Out {
     Bin(Vec<u8>),
 }
 
-pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Quality) {
+pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Quality, h264: bool) {
     let id = app.next_session_id();
     let stop = Arc::new(AtomicBool::new(false));
     app.replace_session(Session { stop: stop.clone(), id }, device.clone()).await;
@@ -92,7 +93,7 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
         let (stop, quality, counters, in_flight, out_tx, app) =
             (stop.clone(), quality.clone(), counters.clone(), in_flight.clone(), out_tx.clone(), app.clone());
         std::thread::spawn(move || {
-            if let Err(e) = stream_loop(&out_tx, &stop, &quality, &counters, &in_flight) {
+            if let Err(e) = stream_loop(&out_tx, &stop, &quality, &counters, &in_flight, h264) {
                 app.set_state(id, &format!("화면 보내기 멈춤: {e}"));
             }
             stop.store(true, Ordering::SeqCst);
@@ -184,13 +185,24 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
     app.end_session(id).await;
 }
 
+/// 크기나 선명도가 바뀌면 압축기를 새로 만들어 (첫 장 = 키프레임) 한 장 압축합니다.
+fn h264_frame(enc: &mut Option<H264>, bgra: &[u8], key: (usize, usize, u32)) -> Result<Vec<u8>> {
+    if enc.as_ref().map(|e| e.key) != Some(key) {
+        *enc = None;
+        *enc = Some(H264::new(key.0, key.1, key.2)?);
+    }
+    enc.as_mut().unwrap().encode(bgra)
+}
+
 fn stream_loop(
     out: &tokio::sync::mpsc::Sender<Out>,
     stop: &AtomicBool,
     quality: &Quality,
     counters: &Counters,
     in_flight: &AtomicI32,
+    mut h264: bool,
 ) -> Result<()> {
+    let mut enc: Option<H264> = None;
     let mut cap: Option<Capturer> = None;
     let mut scaled: Vec<u8> = Vec::new();
     let mut have_frame = false;
@@ -269,7 +281,22 @@ fn stream_loop(
             encode::draw_cursor_bgra(&mut scaled, w, h, x as usize * w / sw, y as usize * h / sh, scale);
         }
         let t1 = Instant::now();
-        let data = encode::jpeg(&scaled, w, h, quality.q.load(Ordering::Relaxed) as u8)?;
+        let q = quality.q.load(Ordering::Relaxed);
+        let mut data = None;
+        if h264 {
+            match h264_frame(&mut enc, &scaled, (w, h, q)) {
+                Ok(d) => data = Some(d),
+                Err(e) => {
+                    crate::log(&format!("H.264 안 됨 → JPEG로 보냅니다: {e}"));
+                    h264 = false;
+                    enc = None;
+                }
+            }
+        }
+        let data = match data {
+            Some(d) => d,
+            None => encode::jpeg(&scaled, w, h, q as u8)?,
+        };
         let t2 = Instant::now();
         last_sent = t0;
         dirty = false;

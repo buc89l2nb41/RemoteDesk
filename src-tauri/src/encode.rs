@@ -1,4 +1,4 @@
-// 화면(BGRA) → 크기 줄이기 → 마우스 커서 그리기 → JPEG
+// 화면(BGRA) → 크기 줄이기 → 마우스 커서 그리기 → JPEG (H.264는 h264.rs)
 use anyhow::Result;
 
 const ARROW: [&str; 12] = [

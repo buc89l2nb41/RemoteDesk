@@ -1,5 +1,5 @@
 // RemoteDesk 휴대폰 화면
-// 위: PC 화면 (JPEG, 보기 전용) / 아래: 터치패드 + 클릭 버튼 + 버튼식 키보드
+// 위: PC 화면 (H.264 또는 JPEG, 보기 전용) / 아래: 터치패드 + 클릭 버튼 + 버튼식 키보드
 "use strict";
 const $ = (s) => document.querySelector(s);
 // 설정은 PC에 이 기기 이름으로 저장합니다 (휴대폰 브라우저가 저장을 지워도 남도록).
@@ -38,6 +38,10 @@ fSel.onchange = () => { store.set("rd.fps", fSel.value); send(qualityMsg()); };
 spSel.onchange = () => store.set("rd.speed2", spSel.value);
 $("#tapClick").onchange = () => { tapClick = $("#tapClick").checked; store.set("rd.tapClick", tapClick ? "1" : "0"); };
 
+const cSel = $("#codec");
+cSel.value = store.get("rd.codec", "h264");
+cSel.onchange = () => { store.set("rd.codec", cSel.value); h264Fails = 0; connect(); };
+
 // 마우스 / 키보드: 하나만 보입니다
 function showTab(name) {
   $("#mouse").hidden = name !== "mouse";
@@ -71,13 +75,67 @@ function showStatus(text, retry) { statusText.textContent = text; $("#retry").hi
 function hideStatus() { statusBox.classList.remove("show"); }
 function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
 
+// ---------- H.264 풀기 ----------
+// 브라우저가 풀지 못하면 (두 번 실패) 이번에는 JPEG로 받습니다.
+let h264Fails = 0, dec = null, decTs = 0, decWatch = 0, codecNow = "";
+const useH264 = () => "VideoDecoder" in window && cSel.value === "h264" && h264Fails < 2;
+function closeDec() {
+  clearTimeout(decWatch); decWatch = 0;
+  if (dec && dec.state !== "closed") dec.close();
+  dec = null;
+}
+function h264Failed(g, why) {
+  if (g !== gen) return;
+  console.warn("H.264:", why);
+  if (!document.hidden) h264Fails++;
+  connect();
+}
+// 키프레임에만 있는 SPS에서 코덱 이름(avc1.xxxxxx)을 찾습니다. 없으면 null
+function spsCodec(d) {
+  for (let i = 0; i + 6 < Math.min(d.length, 64); i++) {
+    if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1 && (d[i + 3] & 31) === 7)
+      return "avc1." + [d[i + 4], d[i + 5], d[i + 6]].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return null;
+}
+function drawH264(d, g) {
+  try {
+    const codec = spsCodec(d);
+    if (codec) {
+      if (!dec) {
+        dec = new VideoDecoder({
+          output: (f) => {
+            clearTimeout(decWatch); decWatch = 0;
+            if (g === gen) { ctx.drawImage(f, 0, 0, cv.width, cv.height); drawn(g, "H.264"); }
+            f.close();
+          },
+          error: (e) => h264Failed(g, e),
+        });
+      }
+      dec.configure({ codec, optimizeForLatency: true });
+    }
+    if (!dec) return;
+    if (!decWatch) decWatch = setTimeout(() => h264Failed(g, "화면이 나오지 않음"), 4000);
+    dec.decode(new EncodedVideoChunk({ type: codec ? "key" : "delta", timestamp: (decTs += 33333), data: d }));
+  } catch (e) { h264Failed(g, e); }
+}
+// 한 장을 다 그렸을 때
+function drawn(g, codec) {
+  if (g !== gen) return;
+  frames++;
+  if (codecNow !== codec) { codecNow = codec; $("#codecNow").textContent = ` 지금: ${codec}`; }
+  if (statusBox.classList.contains("show")) hideStatus();
+  send({ t: "ack" }); // 다음 장 보내도 됨
+}
+
 function connect() {
   const g = ++gen;
+  closeDec();
   if (ws) { try { ws.onclose = null; ws.close(); } catch {} }
   showStatus("연결하는 중…", false);
   const m = qualityMsg();
-  const qs = new URLSearchParams({ max_h: m.max_h, q: m.q, fps: m.fps });
-  ws = new WebSocket(`ws://${location.host}/ws?${qs}`);
+  const qs = new URLSearchParams({ max_h: m.max_h, q: m.q, fps: m.fps, codec: useH264() ? "h264" : "jpeg" });
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?${qs}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => { showStatus("화면 기다리는 중…", false); if (winHeld) { winHeld = false; refreshKbd(); } };
   ws.onclose = () => { if (g === gen) showStatus("연결이 끊겼습니다.", true); };
@@ -95,14 +153,14 @@ function connect() {
       else if (m.t === "pong") rtt = performance.now() - m.n;
       return;
     }
+    const d = new Uint8Array(e.data);
+    if (d[0] !== 0xff) { drawH264(d, g); return; }
     try {
       const bmp = await createImageBitmap(new Blob([e.data], { type: "image/jpeg" }));
       if (g === gen) ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
       bmp.close && bmp.close();
-      frames++;
-      if (frames === 1 || statusBox.classList.contains("show")) hideStatus();
-    } catch {}
-    if (g === gen) send({ t: "ack" }); // 다 그렸으니 다음 장 보내도 됨
+      drawn(g, "JPEG");
+    } catch { if (g === gen) send({ t: "ack" }); }
   };
 }
 $("#retry").onclick = connect;
@@ -584,7 +642,7 @@ setInterval(() => {
   send({ t: "ping", n: performance.now() });
   const shown = frames - lastFrames;
   lastFrames = frames;
-  $("#hud").textContent = `${cv.width}x${cv.height} · ${shown}장/초 · ${stats.kbps ?? "-"}kbps · 왕복 ${rtt == null ? "-" : Math.round(rtt) + "ms"}`;
+  $("#hud").textContent = `${codecNow} ${cv.width}x${cv.height} · ${shown}장/초 · ${stats.kbps ?? "-"}kbps · 왕복 ${rtt == null ? "-" : Math.round(rtt) + "ms"}`;
 }, 1000);
 
 layout();
