@@ -74,7 +74,7 @@ $("#sheetClose").onclick = () => { sheet.hidden = true; };
 sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.hidden = true; });
 
 // ---------- 연결 ----------
-let ws = null, gen = 0, stats = {}, rtt = null, recentFps = [];
+let ws = null, gen = 0, stats = {}, rtt = null, statsAt = -1e9;
 function showStatus(text, retry) { statusText.textContent = text; $("#retry").hidden = !retry; statusBox.classList.add("show"); }
 function hideStatus() { statusBox.classList.remove("show"); }
 function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
@@ -293,7 +293,7 @@ function connect() {
         layout();
       } else if (m.t === "ime") setIme(m.ko);
       else if (m.t === "cur") { cursor = m.x == null ? null : m; followCursor(); }
-      else if (m.t === "stats") { stats = m; recentFps = [...recentFps, m.fps].slice(-5); drawHud(); }
+      else if (m.t === "stats") { stats = m; statsAt = performance.now(); drawHud(); }
       else if (m.t === "pong") rtt = performance.now() - m.n;
       return;
     }
@@ -784,8 +784,8 @@ showTab(store.get("rd.tab", "mouse"));
 
 // ---------- 숫자 표시 ----------
 function drawHud() {
-  // 최근 5초 중 가장 많이 보낸 1초 / 설정한 장. PC 화면이 멈추면 보낼 것이 없어 0에 가까워지므로 방금 움직인 때의 값을 보여 줍니다.
-  const fps = recentFps.length ? Math.min(Math.max(...recentFps), +fSel.value) : "-";
+  // 제때 처리한 차례 / 설정한 장. PC 화면이 멈춰 보낼 것이 없는 차례도 셉니다. 느려서 밀릴 때만 줄어듭니다. 소식이 끊기면 "-".
+  const fps = performance.now() - statsAt < 3000 ? Math.min(stats.keep, +fSel.value) : "-";
   const shown = `${fps}/${fSel.value}장/초`;
   $("#hud").textContent = `${codecNow} ${cv.width}x${cv.height} · ${shown} · ${stats.kbps ?? "-"}kbps · 왕복 ${rtt == null ? "-" : Math.round(rtt) + "ms"}`;
 }

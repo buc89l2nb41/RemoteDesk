@@ -9,6 +9,8 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::*;
 
 pub struct Capturer {
+    /// 지난번 next()에서 새 화면을 기다린 시간 (복사 시간은 빼고)
+    pub waited: std::time::Duration,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     dup: IDXGIOutputDuplication,
@@ -61,7 +63,7 @@ impl Capturer {
                 device,
                 context,
                 dup,
-                staging: None,
+                staging: None, waited: Default::default(),
                 width,
                 height,
                 buf: vec![0; width * height * 4],
@@ -75,7 +77,10 @@ impl Capturer {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
-            match self.dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
+            let t = std::time::Instant::now();
+            let got = self.dup.AcquireNextFrame(timeout_ms, &mut info, &mut res);
+            self.waited = t.elapsed();
+            match got {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(Next::Same),
                 Err(e) => return Err(e.into()),

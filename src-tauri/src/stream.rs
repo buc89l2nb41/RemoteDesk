@@ -55,6 +55,8 @@ struct Counters {
     frames: AtomicU64,
     /// 그중 화면이 실제로 바뀐 장 (같은 화면을 다시 보낸 것은 빼고). 장/초 표시에 씁니다.
     fresh: AtomicU64,
+    /// 제때 처리한 차례 x1000: 보낸 장 + 화면이 그대로라 보낼 것이 없던 차례. 밀리면 줄어듭니다. 휴대폰의 장/초 표시에 씁니다.
+    kept: AtomicU64,
     bytes: AtomicU64,
     encode_us: AtomicU64,
     convert_us: AtomicU64,
@@ -132,6 +134,7 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
         let (stop, counters, app, out_tx) = (stop.clone(), counters.clone(), app.clone(), out_tx.clone());
         tokio::spawn(async move {
             let mut last = (0u64, 0u64, 0u64, 0u64, 0u64);
+            let mut last_kept = 0;
             while !stop.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let now = (
@@ -150,8 +153,11 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
                     convert_ms: per(now.3 - last.3),
                 };
                 last = now;
+                let kept = counters.kept.load(Ordering::Relaxed);
+                let keep = (kept - last_kept + 500) / 1000;
+                last_kept = kept;
                 let _ = out_tx.try_send(Out::Text(format!(
-                    "{{\"t\":\"stats\",\"fps\":{},\"kbps\":{},\"enc\":{:.1},\"conv\":{:.1}}}",
+                    "{{\"t\":\"stats\",\"fps\":{},\"keep\":{keep},\"kbps\":{},\"enc\":{:.1},\"conv\":{:.1}}}",
                     s.fps, s.kbps, s.encode_ms, s.convert_ms
                 )));
                 app.set_stats(id, s);
@@ -240,7 +246,15 @@ fn stream_loop(
         }
         let c = cap.as_mut().unwrap();
         let wait = interval.saturating_sub(last_sent.elapsed()).as_millis().clamp(1, 100) as u32;
-        match c.next(wait) {
+        let max = if h264 { MAX_H264 } else { MAX_JPEG };
+        let idle = have_frame && !dirty && in_flight.load(Ordering::SeqCst) < max;
+        let next = c.next(wait);
+        if idle {
+            // 보낼 차례가 지났는데 화면이 그대로라 쉰 시간
+            let rest = c.waited.min(last_sent.elapsed().saturating_sub(interval));
+            counters.kept.fetch_add((rest.as_secs_f64() / interval.as_secs_f64() * 1000.0) as u64, Ordering::Relaxed);
+        }
+        match next {
             Ok(Next::Frame) => {
                 have_frame = true;
                 dirty = true;
@@ -256,7 +270,6 @@ fn stream_loop(
         }
         // 영상을 푸는 쪽이 마지막 장을 붙들고 다음 장을 기다릴 수 있어서, 답이 없으면 같은 화면을 두 번까지 더 보냅니다 (아주 작음).
         let waiting = in_flight.load(Ordering::SeqCst);
-        let max = if h264 { MAX_H264 } else { MAX_JPEG };
         let nudge = h264 && waiting > 0 && nudges < 2 && last_sent.elapsed() > Duration::from_millis(150);
         if waiting >= max && !nudge {
             // 휴대폰이 5초 넘게 답이 없으면 (화면 꺼짐 등) 다시 시작합니다.
@@ -323,6 +336,9 @@ fn stream_loop(
         last_sent = if last_sent.elapsed() < interval * 2 { last_sent + interval } else { t0 };
         if dirty {
             counters.fresh.fetch_add(1, Ordering::Relaxed);
+        }
+        if dirty || waiting < max {
+            counters.kept.fetch_add(1000, Ordering::Relaxed);
         }
         dirty = false;
         counters.convert_us.fetch_add((t1 - t0).as_micros() as u64, Ordering::Relaxed);
