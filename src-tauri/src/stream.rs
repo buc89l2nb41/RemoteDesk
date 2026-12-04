@@ -155,6 +155,7 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
     }
 
     // 받기 (입력)
+    let (mut acks, mut logs) = (0u32, 0);
     while let Some(Ok(msg)) = ws_rx.next().await {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -167,7 +168,15 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
         };
         let Ok(m) = serde_json::from_str::<input::Msg>(t.as_str()) else { continue };
         match m {
+            input::Msg::Log { s } => {
+                logs += 1;
+                if logs <= 30 {
+                    let s: String = s.chars().filter(|c| !c.is_control()).take(400).collect();
+                    crate::log(&format!("  휴대폰#{id}: {s}"));
+                }
+            }
             input::Msg::Ack => {
+                acks += 1;
                 let _ = in_flight.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some((v - 1).max(0)));
             }
             input::Msg::Ping { n } => {
@@ -181,6 +190,7 @@ pub async fn run(app: Arc<App>, socket: WebSocket, device: String, quality: Qual
     drop(out_tx);
     sender.abort();
     input::release_all();
+    crate::log(&format!("  연결#{id}: 보낸 화면 {}장, 휴대폰이 그린 화면 {acks}장", counters.frames.load(Ordering::Relaxed)));
     app.set_state(id, "끊김");
     app.end_session(id).await;
 }
@@ -203,6 +213,7 @@ fn stream_loop(
     mut h264: bool,
 ) -> Result<()> {
     let mut enc: Option<H264> = None;
+    let mut nudges = 0;
     let mut cap: Option<Capturer> = None;
     let mut scaled: Vec<u8> = Vec::new();
     let mut have_frame = false;
@@ -238,7 +249,10 @@ fn stream_loop(
         if quality.changed.swap(false, Ordering::SeqCst) {
             dirty = true;
         }
-        if in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
+        // 영상을 푸는 쪽이 마지막 장을 붙들고 다음 장을 기다릴 수 있어서, 답이 없으면 같은 화면을 두 번까지 더 보냅니다 (아주 작음).
+        let waiting = in_flight.load(Ordering::SeqCst);
+        let nudge = h264 && waiting > 0 && nudges < 2 && last_sent.elapsed() > Duration::from_millis(150);
+        if waiting >= MAX_IN_FLIGHT && !nudge {
             // 휴대폰이 5초 넘게 답이 없으면 (화면 꺼짐 등) 다시 시작합니다.
             if last_sent.elapsed() > Duration::from_secs(5) {
                 in_flight.store(0, Ordering::SeqCst);
@@ -249,7 +263,7 @@ fn stream_loop(
             continue;
         }
         // 화면이 그대로면 보내지 않습니다. 2초에 한 번은 다시 보냅니다.
-        if !dirty && last_sent.elapsed() < Duration::from_secs(2) {
+        if !dirty && !nudge && last_sent.elapsed() < Duration::from_secs(2) {
             continue;
         }
         let (sw, sh) = (c.width, c.height);
@@ -298,6 +312,7 @@ fn stream_loop(
             None => encode::jpeg(&scaled, w, h, q as u8)?,
         };
         let t2 = Instant::now();
+        nudges = if dirty && waiting < MAX_IN_FLIGHT { 0 } else { nudges + 1 };
         last_sent = t0;
         dirty = false;
         counters.convert_us.fetch_add((t1 - t0).as_micros() as u64, Ordering::Relaxed);

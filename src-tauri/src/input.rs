@@ -23,6 +23,8 @@ pub enum Msg {
     Quality { max_h: u32, q: u32, fps: u32 },
     /// 휴대폰이 프레임 하나를 다 그렸다는 알림 (흐름 조절)
     Ack,
+    /// 휴대폰에서 생긴 문제를 PC 기록 파일에 남깁니다
+    Log { s: String },
 }
 
 fn send(inputs: &[INPUT]) {
@@ -290,6 +292,6 @@ pub fn handle(m: Msg) {
             let ef = if ext { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
             send(&[key(vk, 0, ef | KEYEVENTF_KEYUP)]);
         }
-        Msg::Ping { .. } | Msg::Quality { .. } | Msg::Ack => {}
+        Msg::Ping { .. } | Msg::Quality { .. } | Msg::Ack | Msg::Log { .. } => {}
     }
 }

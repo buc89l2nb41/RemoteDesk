@@ -76,48 +76,121 @@ function hideStatus() { statusBox.classList.remove("show"); }
 function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
 
 // ---------- H.264 풀기 ----------
-// 브라우저가 풀지 못하면 (두 번 실패) 이번에는 JPEG로 받습니다.
-let h264Fails = 0, dec = null, decTs = 0, decWatch = 0, codecNow = "";
+// 한 장도 못 그리면 다음 방법으로: 0 = Annex B 형식 (iOS 16은 이것만 됨), 1 = avcC 형식, 2 = JPEG
+let h264Fails = 0, decOut = 0, midFails = [], dec = null, decTs = 0, decWatch = 0, codecNow = "";
 const useH264 = () => "VideoDecoder" in window && cSel.value === "h264" && h264Fails < 2;
+const logPc = (s) => send({ t: "log", s });
 function closeDec() {
   clearTimeout(decWatch); decWatch = 0;
-  if (dec && dec.state !== "closed") dec.close();
+  try { if (dec && dec.state !== "closed") dec.close(); } catch {}
   dec = null;
 }
 function h264Failed(g, why) {
   if (g !== gen) return;
-  console.warn("H.264:", why);
-  if (!document.hidden) h264Fails++;
+  logPc(`H.264 실패 (방법 ${h264Fails}, 숨김 ${document.hidden}, 그린 장 ${decOut}): ${why}`);
+  if (document.hidden) { closeDec(); ws.close(); return; } // 다시 보일 때 새로 연결
+  if (decOut === 0) h264Fails++;
+  else {
+    // 잘 나오다 멈춘 것 (앱을 바꾸면 iPhone이 풀기를 끔): 같은 방법으로 다시. 30초에 4번이면 JPEG
+    const now = performance.now();
+    midFails = [...midFails.filter((t) => now - t < 30000), now];
+    if (midFails.length >= 4) h264Fails = 2;
+  }
   connect();
 }
-// 키프레임에만 있는 SPS에서 코덱 이름(avc1.xxxxxx)을 찾습니다. 없으면 null
-function spsCodec(d) {
-  for (let i = 0; i + 6 < Math.min(d.length, 64); i++) {
-    if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1 && (d[i + 3] & 31) === 7)
-      return "avc1." + [d[i + 4], d[i + 5], d[i + 6]].map((b) => b.toString(16).padStart(2, "0")).join("");
+// 영상 덩어리(00 00 01로 나뉨)를 조각으로 나눕니다
+function nalus(d) {
+  const at = [], out = [];
+  for (let i = 0; i + 3 < d.length; i++) if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1) { at.push(i + 3); i += 2; }
+  at.forEach((s, k) => {
+    let e = k + 1 < at.length ? at[k + 1] - 3 : d.length;
+    while (e > s && d[e - 1] === 0) e--;
+    if (e > s) out.push(d.subarray(s, e));
+  });
+  return out;
+}
+// 풀린 영상을 화면에 옮기기. 브라우저가 그려 주지 않으면 (첫 장으로 확인) 색을 직접 계산해 그립니다.
+let ownDraw = false;
+async function readFrame(f) {
+  const buf = new Uint8Array(f.allocationSize());
+  const planes = await f.copyTo(buf);
+  return { buf, planes, w: f.visibleRect.width, h: f.visibleRect.height, nv12: f.format === "NV12" };
+}
+function paintYuv({ buf, planes, w, h, nv12 }) {
+  const img = ctx.createImageData(w, h), o = img.data;
+  const [Y, U, V] = planes, step = nv12 ? 2 : 1;
+  for (let y = 0, i = 0; y < h; y++) {
+    const yo = Y.offset + y * Y.stride, uo = U.offset + (y >> 1) * U.stride, vo = nv12 ? uo + 1 : V.offset + (y >> 1) * V.stride;
+    for (let x = 0; x < w; x++, i += 4) {
+      const c = (x >> 1) * step, l = 1.164 * (buf[yo + x] - 16), u = buf[uo + c] - 128, v = buf[vo + c] - 128;
+      o[i] = l + 1.793 * v; o[i + 1] = l - 0.213 * u - 0.533 * v; o[i + 2] = l + 2.112 * u; o[i + 3] = 255;
+    }
   }
-  return null;
+  if (cv.width === w && cv.height === h) ctx.putImageData(img, 0, 0);
+}
+// 밝기 평균과 퍼짐 (그림이 비었는지 알아보기)
+function spread(n, at) {
+  let a = 0, b = 0;
+  for (let i = 0; i < n; i++) { const v = at(i); a += v; b += v * v; }
+  a /= n;
+  return [Math.round(a), Math.round(Math.sqrt(Math.max(0, b / n - a * a)))];
+}
+async function checkDraw(f, g) {
+  try {
+    const px = ctx.getImageData(0, 0, cv.width, cv.height).data, n = Math.floor(px.length / 4 / 97);
+    const shown = spread(n, (i) => { const k = i * 97 * 4; return 0.213 * px[k] + 0.715 * px[k + 1] + 0.072 * px[k + 2]; });
+    const r = await readFrame(f), y = r.planes[0];
+    const real = spread(Math.floor(r.w * r.h / 97), (i) => { const k = i * 97; return 1.164 * (r.buf[y.offset + Math.floor(k / r.w) * y.stride + k % r.w] - 16); });
+    const bad = Math.abs(shown[0] - real[0]) > 25 || Math.abs(shown[1] - real[1]) > 25;
+    logPc(`그림 확인: 푼 영상 밝기 ${real}, 화면 밝기 ${shown} → ${bad ? "직접 그림" : "정상"}`);
+    if (bad && g === gen) { ownDraw = true; paintYuv(r); }
+  } catch (e) { logPc("그림 확인 실패: " + e); } finally { f.close(); }
 }
 function drawH264(d, g) {
   try {
-    const codec = spsCodec(d);
-    if (codec) {
+    const all = nalus(d), type = (n) => n[0] & 31;
+    const sps = all.find((n) => type(n) === 7), pps = all.find((n) => type(n) === 8); // 키프레임에만 있음
+    const avcc = h264Fails === 1;
+    if (sps && pps) {
+      const codec = "avc1." + [1, 2, 3].map((i) => sps[i].toString(16).padStart(2, "0")).join("");
+      const cfg = { codec, optimizeForLatency: true };
+      if (avcc) cfg.description = new Uint8Array([1, sps[1], sps[2], sps[3], 255, 225, sps.length >> 8, sps.length & 255, ...sps, 1, pps.length >> 8, pps.length & 255, ...pps]);
       if (!dec) {
+        logPc(`H.264 시작 ${codec} 방법 ${h264Fails} | ${navigator.userAgent}`);
+        decOut = 0;
         dec = new VideoDecoder({
-          output: (f) => {
-            clearTimeout(decWatch); decWatch = 0;
-            if (g === gen) { ctx.drawImage(f, 0, 0, cv.width, cv.height); drawn(g, "H.264"); }
-            f.close();
+          output: async (f) => {
+            try {
+              if (g !== gen) return;
+              clearTimeout(decWatch); decWatch = 0;
+              const first = !decOut++;
+              if (first) logPc(`첫 화면 ${f.format} ${f.displayWidth}x${f.displayHeight}`);
+              if (ownDraw) paintYuv(await readFrame(f));
+              else {
+                ctx.drawImage(f, 0, 0, cv.width, cv.height);
+                if (first) checkDraw(f.clone(), g);
+              }
+              drawn(g, "H.264");
+            } catch (e) { h264Failed(g, "그리기: " + e); } finally { f.close(); }
           },
-          error: (e) => h264Failed(g, e),
+          error: (e) => h264Failed(g, "풀기: " + e),
         });
       }
-      dec.configure({ codec, optimizeForLatency: true });
+      dec.configure(cfg);
     }
     if (!dec) return;
-    if (!decWatch) decWatch = setTimeout(() => h264Failed(g, "화면이 나오지 않음"), 4000);
-    dec.decode(new EncodedVideoChunk({ type: codec ? "key" : "delta", timestamp: (decTs += 33333), data: d }));
-  } catch (e) { h264Failed(g, e); }
+    // 그림 조각만 남깁니다 (avcC면 설정 조각은 description으로 따로 넘김)
+    const keep = all.filter((n) => type(n) !== 9 && !(avcc && (type(n) === 7 || type(n) === 8)));
+    const data = new Uint8Array(keep.reduce((s, n) => s + n.length + 4, 0));
+    let o = 0;
+    for (const n of keep) {
+      new DataView(data.buffer).setUint32(o, avcc ? n.length : 1);
+      data.set(n, o + 4);
+      o += n.length + 4;
+    }
+    if (!decWatch) decWatch = setTimeout(() => h264Failed(g, "2.5초 동안 화면이 나오지 않음"), 2500);
+    dec.decode(new EncodedVideoChunk({ type: sps ? "key" : "delta", timestamp: (decTs += 33333), data }));
+  } catch (e) { h264Failed(g, "넣기: " + e); }
 }
 // 한 장을 다 그렸을 때
 function drawn(g, codec) {
@@ -164,7 +237,7 @@ function connect() {
   };
 }
 $("#retry").onclick = connect;
-document.addEventListener("visibilitychange", () => { if (!document.hidden && (!ws || ws.readyState > 1)) connect(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && (!ws || ws.readyState > 1 || dec)) connect(); }); // H.264는 뒤로 갔다 오면 새로 시작
 
 // ---------- PC 화면 배치 (확대·이동은 휴대폰에서만) ----------
 let view = { z: 1, x: 0, y: 0 };

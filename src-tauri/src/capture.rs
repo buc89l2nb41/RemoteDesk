@@ -92,8 +92,8 @@ impl Capturer {
             self.cursor = if p.Visible.as_bool() { Some((p.Position.x, p.Position.y)) } else { None };
         }
         if info.LastPresentTime == 0 {
-            // 커서만 움직였습니다.
-            return Ok(if info.LastMouseUpdateTime != 0 { Next::Frame } else { Next::Same });
+            // 커서만 움직였습니다. 아직 화면을 한 번도 못 받았으면 (까만 화면이라) 보내지 않습니다.
+            return Ok(if info.LastMouseUpdateTime != 0 && self.staging.is_some() { Next::Frame } else { Next::Same });
         }
         let res = res.ok_or_else(|| anyhow!("프레임 없음"))?;
         let tex: ID3D11Texture2D = res.cast()?;
