@@ -422,6 +422,8 @@ function followCursor(center) {
 }
 
 // ---------- 터치패드 ----------
+// 패드 위의 손가락만 셉니다 (targetTouches). 클릭 버튼을 누른 손가락까지 세면 드래그가 스크롤이 됩니다.
+let padMove, padFlush, padBusy;
 {
   const pad = $("#pad");
   let s = null, rx = 0, ry = 0, sx = 0, sy = 0, raf = 0;
@@ -432,29 +434,35 @@ function followCursor(center) {
     const wy = Math.trunc(sy / 10) * 10, wx = Math.trunc(sx / 10) * 10;
     if (wy || wx) { send({ t: "wheel", dy: wy, dx: wx }); sy -= wy; sx -= wx; }
   };
+  padFlush = () => { if (raf) { cancelAnimationFrame(raf); flush(); } };
+  padBusy = () => !!s;
+  padMove = (dx, dy, dt) => {
+    // 빠르게 움직일수록 더 멀리 (노트북 터치패드처럼)
+    const v = Math.hypot(dx, dy) / dt; // px/ms
+    const gain = mouseGain() * (1 + Math.min(v, 3) * 0.9);
+    rx += dx * gain; ry += dy * gain;
+    if (!raf) raf = requestAnimationFrame(flush);
+  };
   const avg = (t) => { let x = 0, y = 0; for (const p of t) { x += p.clientX; y += p.clientY; } return { x: x / t.length, y: y / t.length }; };
   pad.addEventListener("touchstart", (e) => {
     e.preventDefault();
     pad.classList.add("active");
-    const p = avg(e.touches);
+    const p = avg(e.targetTouches);
     if (!s) s = { t0: performance.now(), max: 0, moved: 0 };
-    s.max = Math.max(s.max, e.touches.length);
-    s.n = e.touches.length; s.x = p.x; s.y = p.y; s.tl = performance.now();
+    s.max = Math.max(s.max, e.targetTouches.length);
+    s.n = e.targetTouches.length; s.x = p.x; s.y = p.y; s.tl = performance.now();
   }, { passive: false });
   pad.addEventListener("touchmove", (e) => {
     e.preventDefault();
     if (!s) return;
-    const p = avg(e.touches);
-    if (e.touches.length !== s.n) { s.n = e.touches.length; s.x = p.x; s.y = p.y; return; }
+    const p = avg(e.targetTouches);
+    if (e.targetTouches.length !== s.n) { s.n = e.targetTouches.length; s.x = p.x; s.y = p.y; return; }
     const dx = p.x - s.x, dy = p.y - s.y, now = performance.now();
     const dt = Math.max(1, now - s.tl);
     s.x = p.x; s.y = p.y; s.tl = now;
     s.moved += Math.hypot(dx, dy);
     if (s.n === 1) {
-      // 빠르게 움직일수록 더 멀리 (노트북 터치패드처럼)
-      const v = Math.hypot(dx, dy) / dt; // px/ms
-      const gain = mouseGain() * (1 + Math.min(v, 3) * 0.9);
-      rx += dx * gain; ry += dy * gain;
+      padMove(dx, dy, dt);
     } else if (s.n === 2) {
       // 손가락을 올리면 아래 내용이 보이도록 (휴대폰처럼)
       sy += dy * 4; sx -= dx * 4;
@@ -463,7 +471,7 @@ function followCursor(center) {
   }, { passive: false });
   const end = (e) => {
     e.preventDefault();
-    if (!s || e.touches.length > 0) { if (s) { s.n = e.touches.length; const p = avg(e.touches); s.x = p.x; s.y = p.y; } return; }
+    if (!s || e.targetTouches.length > 0) { if (s) { s.n = e.targetTouches.length; const p = avg(e.targetTouches); s.x = p.x; s.y = p.y; } return; }
     pad.classList.remove("active");
     const quick = performance.now() - s.t0 < 250 && s.moved < 10;
     if (tapClick && quick) {
@@ -491,12 +499,24 @@ document.addEventListener("touchstart", () => { lastTouchAt = performance.now();
 document.addEventListener("touchend", () => { lastTouchAt = performance.now(); }, { capture: true, passive: true });
 const fromTouch = () => performance.now() - lastTouchAt < 1000;
 
-// 클릭 버튼: 누르고 있는 동안 버튼이 눌린 상태 → 누른 채 패드를 움직이면 드래그
+// 클릭 버튼: 누르고 있는 동안 버튼이 눌린 상태 → 누른 채 패드를 움직이면 드래그.
+// 한 손으로는 버튼을 누른 채 그대로 밀어도 드래그됩니다 (살짝 흔들린 것은 무시).
 function holdButton(el, b) {
   let down = false;
-  const press = (e) => { if (e.type === "mousedown" && fromTouch()) return; e.preventDefault(); if (down) return; down = true; el.classList.add("down"); send({ t: "down", b }); };
-  const release = (e) => { if (e && e.type === "mouseup" && fromTouch()) return; e && e.cancelable && e.preventDefault(); if (!down) return; down = false; el.classList.remove("down"); send({ t: "up", b }); };
+  const press = (e) => { if (e.type === "mousedown" && fromTouch()) return; e.preventDefault(); if (down) return; down = true; el.classList.add("down"); padFlush(); send({ t: "down", b }); };
+  const release = (e) => { if (e && e.type === "mouseup" && fromTouch()) return; e && e.cancelable && e.preventDefault(); if (!down) return; down = false; el.classList.remove("down"); padFlush(); send({ t: "up", b }); };
+  let m = null;
   el.addEventListener("touchstart", press, { passive: false });
+  el.addEventListener("touchstart", (e) => { const p = e.targetTouches[0]; m = { x: p.clientX, y: p.clientY, t: performance.now(), drag: false }; }, { passive: true });
+  el.addEventListener("touchmove", (e) => {
+    e.preventDefault();
+    const p = e.targetTouches[0], now = performance.now();
+    if (!m || !p) return;
+    const dx = p.clientX - m.x, dy = p.clientY - m.y;
+    if (!m.drag && Math.hypot(dx, dy) < 12) return;
+    if (m.drag && !padBusy()) padMove(dx, dy, Math.max(1, now - m.t));
+    m = { x: p.clientX, y: p.clientY, t: now, drag: true };
+  }, { passive: false });
   el.addEventListener("touchend", release, { passive: false });
   el.addEventListener("touchcancel", release, { passive: false });
   el.addEventListener("mousedown", press);
